@@ -1,0 +1,526 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using ScrapBreaker.Phase2;
+using ScrapBreaker.Phase3;
+
+// Standalone .NET Framework tests. The editor validator exercises the actual authored scene and JsonUtility.
+static class Phase3Rules
+{
+    static int checks;
+    static readonly Vec3 Hub = new Vec3(0, 0, -95);
+    static readonly DataContractJsonSerializer Json = new DataContractJsonSerializer(typeof(Phase3SaveSnapshot));
+
+    static void Check(bool condition, string message)
+    {
+        if (!condition) throw new Exception("Check " + (checks + 1) + " failed: " + message);
+        ++checks;
+    }
+
+    static int Main()
+    {
+        try
+        {
+            ToolsAndShop();
+            Vehicles();
+            Titan();
+            World();
+            Perks();
+            SaveAndRecovery();
+            Console.WriteLine("ALL PHASE 3 RULE CHECKS PASSED (" + checks + " assertions).");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine(e);
+            return 1;
+        }
+    }
+
+    static Phase3PartState Part(int id, int level)
+    {
+        return new Phase3PartState {
+            id = id, parentObjectId = id, requiredToolLevel = level, maxHp = 100, hp = 100,
+            pieces = 8, unitPrice = 10, zoneId = 1, position = new Vec3(0, 0, -50), chunkIndex = 6
+        };
+    }
+
+    static void ToolsAndShop()
+    {
+        string[] models = { "Hammer", "CircularSaw", "PneumaticBreaker", "ThermalTorch",
+                            "SonicResonator", "PlasmaCutter", "MagnetCannon", "QuantumRay" };
+        int[] prices = { 0, 420, 2400, 9500, 32000, 110000, 360000, 1100000 };
+        var e = new Phase3Economy();
+        Check(Phase3Catalog.Tools.Length == 8 && e.highestToolLevel == 1, "free hammer and eight slots");
+        for (int i = 0; i < models.Length; i++)
+        {
+            var spec = Phase3Catalog.Tools[i];
+            string label = "Lv." + (i + 1);
+            Check(spec.index == i && spec.level == i + 1 && spec.modelName == "Tool_" + models[i], label + " prefab");
+            Check(spec.price == prices[i] && spec.primaryInterval > 0 && spec.primaryDamage > 0 && spec.range > 0,
+                  label + " price and attack");
+            Check(spec.continuous == (i % 2 == 1) && spec.producesCompressed == (i == 7), label + " modes");
+            if (i > 0)
+            {
+                long spent = e.spentTotal;
+                e.wallet = prices[i] - 1;
+                Check(Phase3Catalog.GetNextMilestoneToolPrice(i) == prices[i] && !e.BuyNextTool() &&
+                      e.spentTotal == spent && e.wallet == prices[i] - 1 && e.highestToolLevel == i,
+                      label + " one short leaves ledger intact");
+                ++e.wallet;
+                Check(e.BuyNextTool() && e.highestToolLevel == i + 1 && e.wallet == 0 && e.spentTotal == spent + prices[i],
+                      label + " exact purchase");
+            }
+            var part = Part(1, i + 1);
+            var source = i == 7 ? DamageSourceKind.QuantumHandheld : DamageSourceKind.ToolNormal;
+            Check(part.ApplyHit(i, 200, spec.damageType, source, true) == 0 && part.hp == 100, label + " hardness");
+            Check(part.ApplyHit(i + 1, 50, spec.damageType, source, false) == 2 && part.paidMask == 3 && part.hp == 50,
+                  label + " crosses 75/50 once");
+            Check(part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 6 && part.paidMask == 15 &&
+                  part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 0, label + " final payout only once");
+        }
+        Check(e.spentTotal == 1614320 && !e.BuyNextTool() && Phase3Catalog.GetNextMilestoneToolPrice(8) == 0,
+              "total tool spend and terminal state");
+        Check(Phase3Catalog.Tools[7].secondaryCooldown == 25 && Phase3Catalog.Tools[7].damageType == DamageType.Quantum,
+              "quantum orbital timer");
+        var p = Part(1, 5);
+        p.status.ApplyAcid(4);
+        p.status.ApplyCryo();
+        p.ApplyHit(3, 100, DamageType.Blunt, DamageSourceKind.ToolNormal, true, true);
+        Check(p.EffectiveHardness == 4 && p.hp == 100, "acid and piercing never double bypass");
+        p.ApplyHit(4, 20, DamageType.Blunt, DamageSourceKind.ToolNormal, true);
+        Check(p.hp == 60, "weak point plus cryo capped at x2");
+        e.wallet = 250000;
+        for (int i = 0; i < 6; i++) Check(e.BuyBagUpgrade() && e.bag.capacitySlots == e.BagCapacity, "bag tier " + i);
+        for (int i = 0; i < 4; i++) Check(e.BuyMagnetUpgrade(), "magnet tier " + i);
+        for (int i = 0; i < 3; i++) Check(e.BuySortingUpgrade(), "sorting tier " + i);
+        Check(e.BagCapacity == 500 && e.MagnetRadius == 14 && e.SortingPercent == 15 &&
+              !e.BuyBagUpgrade() && !e.BuyMagnetUpgrade() && !e.BuySortingUpgrade(), "upgrade caps");
+        foreach (Phase2Gadget g in Enum.GetValues(typeof(Phase2Gadget)))
+        {
+            long before = e.wallet;
+            Check(e.BuyGadget(g) && e.BuyGadget(g) && !e.BuyGadget(g) &&
+                  before - e.wallet == 2 * Phase2ShopDefs.GadgetPrices[(int)g], g + " stock cap");
+            Check(e.ConsumeGadget(g) && e.ConsumeGadget(g) && !e.ConsumeGadget(g), g + " cannot go negative");
+        }
+        e.bag.batches.Add(ScrapBatch.CreateLoose(1, 3, 5, false));
+        e.bag.batches.Add(ScrapBatch.CreateLoose(2, 3, 5, true));
+        int next = 3;
+        CompressionService.CompressInventory(e.bag, ref next);
+        Check(e.SellInventory(e.bag, 5) == 6 && e.soldBaseValue == 30 && e.soldBonusValue == 8,
+              "whole quote floor with 15% normal and 40% refined, no extra benefit from compression");
+    }
+
+    static VehicleState Vehicle(int i)
+    {
+        var garage = new Vec3(-12 + i * 12, 0, -92);
+        return new VehicleState {
+            kind = (VehicleKind)i, vehicleId = i + 1, garageSlotPos = garage, position = garage,
+            cargo = new BatchInventory(VehicleCatalog.Specs[i].cargoCapacities[0])
+        };
+    }
+
+    static void Vehicles()
+    {
+        Check(VehicleCatalog.Specs.Length == 3, "three vehicles");
+        int[] prices = { 1200, 18000, 140000 };
+        int[] maxSlots = { 280, 750, 1500 };
+        for (int i = 0; i < 3; i++)
+        {
+            var v = Vehicle(i);
+            var e = new Phase3Economy { wallet = prices[i] };
+            Check(v.Valid && v.GetMountedDrillLevel(8) == 0 && !e.BuyVehicleCargoUpgrade(v), "locked vehicle " + i);
+            Check(e.BuyVehicle(v) && e.wallet == 0 && !e.BuyVehicle(v), v.kind + " purchase");
+            Check(v.GetMountedDrillLevel(8) == (i == 1 ? 6 : 0) && v.GetMountedDrillLevel(4) == (i == 1 ? 4 : 0),
+                  v.kind + " drill capped by ownership and level 6");
+            Check(v.Spec.isHover == (i == 2) && (i != 2 || v.Spec.vacuumRadius == 14), v.kind + " wake");
+            e.wallet = 300000;
+            Check(e.BuyVehicleCargoUpgrade(v) && e.BuyVehicleCargoUpgrade(v) && !e.BuyVehicleCargoUpgrade(v) &&
+                  v.cargo.capacitySlots == maxSlots[i] && v.Valid, v.kind + " cargo tiers");
+            int next = 2;
+            v.cargo.batches.Add(ScrapBatch.CreateLoose(1, 31, 10, true));
+            Check(v.CompressCargo(ref next) == (i == 1 ? 2 : 0) && v.cargo.UsedSlots == (i == 1 ? 16 : 31),
+                  v.kind + " 30 + 1 compression");
+            Check(v.CompressCargo(ref next) == 0 && v.cargo.TotalBaseValue == 310, v.kind + " compression idempotence");
+            long prior = e.wallet;
+            var pad = v.garageSlotPos; // Intentionally overlap to detect accidental settlement on teleport.
+            v.position = new Vec3(80, -8, 85);
+            v.yawDegrees = 120;
+            v.unloadLock = false;
+            v.RecallToGarage();
+            Check(Vec3.Distance(pad, v.position) == 0 && v.yawDegrees == 0 && v.unloadLock && !v.recallLocked,
+                  v.kind + " garage recall");
+            Check(v.TryHubAutoUnload(pad, 3, 5, true, 0, e, 0) == 0 && e.wallet == prior && v.cargo.TotalRawCount == 31,
+                  v.kind + " no recall sale");
+            v.position.x += 5;
+            Check(v.TryHubAutoUnload(pad, 3, 5, true, 0, e, 0) == 0 && v.unloadLock, v.kind + " hysteresis");
+            v.position.x += 0.01f;
+            Check(v.TryHubAutoUnload(pad, 3, 5, true, 0, e, 0) == 0 && !v.unloadLock, v.kind + " leave to rearm");
+            v.position = pad;
+            Check(v.TryHubAutoUnload(pad, 3, 5, false, 0, e, 0) == 0 &&
+                  v.TryHubAutoUnload(pad, 3, 5, true, 7, e, 0) == 0 &&
+                  v.TryHubAutoUnload(pad, 3, 5, true, -7, e, 0) == 0, v.kind + " driver and signed speed gates");
+            Check(v.TryHubAutoUnload(pad, 3, 5, true, 1, e, 0) == 31 && v.unloadLock && e.wallet == prior + 387,
+                  v.kind + " unload exactly once");
+            v.cargo.batches.Add(ScrapBatch.CreateLoose(next++, 1, 25, false));
+            Check(v.TryHubAutoUnload(pad, 3, 5, true, 0, e, 0) == 0 && v.cargo.TotalRawCount == 1, v.kind + " no repeat sale");
+        }
+    }
+
+    // The template and the live snapshot must never share part instances.
+    static Phase3SaveSnapshot Fresh()
+    {
+        var s = new Phase3SaveSnapshot { playerPos = Hub };
+        for (int i = 0; i < 3; i++) s.vehicles.Add(Vehicle(i));
+        for (int i = 0; i <= 12; i++)
+        {
+            var p = Part(100 + i, i < 6 ? 7 : 8);
+            p.zoneId = 6;
+            p.parentObjectId = 90;
+            p.position = new Vec3(i + 1, 3, 20);
+            p.chunkIndex = 10;
+            s.parts.Add(p);
+            if (i == 12) s.titan.corePartId = p.id;
+            else s.titan.GetGroupIds(i / 3)[i % 3] = p.id;
+        }
+        var large = Part(200, 1);
+        large.pieces = 100;
+        s.parts.Add(large);
+        s.parts.Add(Part(201, 2));
+        s.titan.Bind(s.parts);
+        return s;
+    }
+
+    static void Titan()
+    {
+        var s = Fresh();
+        var template = Fresh().parts;
+        var core = s.parts[12];
+        Check(s.Validate(template) && s.titan.TotalRemainingArmorParts == 12 && core.isLocked, "fresh Titan locks");
+        var hits = new List<Phase3DamageCandidate>();
+        var results = new List<Phase3DamageResult>();
+        bool advanced, unlocked;
+        var plate = s.parts[0];
+        plate.status.ApplyAcid(8);
+        plate.ApplyHit(6, 100, DamageType.Blunt, DamageSourceKind.VehicleAttachment, true, true);
+        Check(plate.EffectiveHardness == 7 && plate.hp == 100, "acid plus drill cannot bypass Titan armor");
+        s.economy.startingGrant = s.economy.wallet = 1614320;
+        for (int level = 2; level <= 8; level++) Check(s.economy.BuyNextTool(), "Titan test setup Lv." + level);
+
+        // Every blast names all plates, the core and duplicate contacts. Reversing input must not spill damage.
+        for (int i = 12; i >= 0; i--)
+            hits.Add(new Phase3DamageCandidate { part = s.parts[i], rawDamage = 100 });
+        hits.Add(hits[12]);
+        for (int group = 0; group < 4; ++group)
+        {
+            int level = group < 2 ? 7 : 8;
+            Phase3DamageResolver.ResolveBatchInto(hits, level - 1, DamageType.Quantum, DamageSourceKind.OrbitalStrike,
+                2000, false, s.titan, results, out advanced, out unlocked);
+            Check(results.Count == 0 && !advanced && !unlocked, "armor hardness group " + group);
+            bool defer = group == 1;
+            Phase3DamageResolver.ResolveBatchInto(hits, 8, DamageType.Quantum, DamageSourceKind.QuantumHandheld,
+                2000, true, s.titan, results, out advanced, out unlocked, defer);
+            if (defer)
+            {
+                Check(!advanced && !unlocked && s.titan.currentUnlockedGroup == 1 && s.parts[6].isLocked,
+                      "deferred refresh keeps next armor locked");
+                s.titan.RefreshAfterBatch(out advanced, out unlocked);
+            }
+            Check(results.Count == 3 && s.titan.RemainingInGroup(group) == 0 &&
+                  s.titan.TotalRemainingArmorParts == 9 - group * 3, "one group per batch " + group);
+            Check(advanced == (group < 3) && unlocked == (group == 3) && s.titan.currentUnlockedGroup == group + 1,
+                  "group/core events " + group);
+            Check(s.parts[(group + 1) * 3].hp == 100 && !s.parts[(group + 1) * 3].isLocked,
+                  "next group untouched until next batch " + group);
+            foreach (var r in results)
+            {
+                Check(r.part.titanGroup == group && r.broke && r.droppedPieces == 8 && r.produceCompressed,
+                      "quantum armor drop " + r.part.id);
+                s.economy.bag.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, r.droppedPieces, r.part.unitPrice, false));
+                CompressionService.CompressInventory(s.economy.bag, ref s.nextBatchId);
+                s.economy.SellInventory(s.economy.bag);
+            }
+            Check(s.Validate(template), "post-batch conservation " + group);
+        }
+        foreach (DamageSourceKind source in Enum.GetValues(typeof(DamageSourceKind)))
+        {
+            int level = source == DamageSourceKind.QuantumHandheld ? 7 : 8;
+            Check(core.ApplyHit(level, 100, DamageType.Quantum, source, true, true) == 0 && core.hp == 100,
+                  "core rejects " + source + " at level " + level);
+        }
+        Phase3DamageResolver.ResolveBatchInto(hits, 8, DamageType.Quantum, DamageSourceKind.QuantumHandheld,
+            100, true, s.titan, results, out advanced, out unlocked);
+        Check(results.Count == 1 && results[0].part == core && s.titan.coreDestroyed && !advanced && !unlocked,
+              "direct Lv.8 quantum closes core without second unlock event");
+        s.economy.bag.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, results[0].droppedPieces, core.unitPrice, false));
+        Check(!s.Validate(template), "dead core cannot be saved without victory");
+        s.victory = true;
+        Check(s.Validate(template) && Math.Abs(s.ComputeClearRatio() - 13f / 15) < 0.0001f, "valid victory with scrap left");
+
+        var low = Part(1, 1);
+        var high = Part(2, 1);
+        low.parentObjectId = high.parentObjectId;
+        hits.Clear();
+        hits.Add(new Phase3DamageCandidate { part = low, rawDamage = 90 });
+        hits.Add(new Phase3DamageCandidate { part = high, rawDamage = 40, isPrimary = true, hitWeakpoint = true });
+        hits.Add(hits[1]);
+        Phase3DamageResolver.ResolveBatchInto(hits, 1, DamageType.Blunt, DamageSourceKind.ToolNormal,
+            80, false, null, results, out advanced, out unlocked);
+        Check(results.Count == 2 && high.hp == 36 && low.hp == 84 && hits[0].part == low,
+              "duplicate primary and weakpoint share one post-multiplier parent budget");
+    }
+
+    static void World()
+    {
+        Check(WorldChunkGrid.WorldSize == 260 && WorldChunkGrid.ChunkSize == 65 &&
+              WorldChunkGrid.GridDim == 4 && WorldChunkGrid.TotalChunks == 16, "260m world grid");
+        int[] masks = { 0x0033, 0x0077, 0x00ee, 0x00cc, 0x0333, 0x0777, 0x0eee, 0x0ccc,
+                        0x3330, 0x7770, 0xeee0, 0xccc0, 0x3300, 0x7700, 0xee00, 0xcc00 };
+        for (int i = 0; i < 16; i++)
+        {
+            var corner = new Vec3(-130 + 65 * (i % 4), -8, -130 + 65 * (i / 4));
+            int x, z;
+            Check(WorldChunkGrid.GetChunkCoords(corner, out x, out z) == i && x == i % 4 && z == i / 4,
+                  "inclusive chunk boundary " + i);
+            corner.x += 64.99f;
+            corner.z += 64.99f;
+            corner.y = 15;
+            int mask = WorldChunkGrid.ComputeActiveChunkMask(corner);
+            Check(mask == masks[i] && WorldChunkGrid.IsChunkActive(mask, i), "neighbor mask chunk " + i);
+        }
+        Check(WorldChunkGrid.GetChunkIndex(new Vec3(-131, 0, -131)) == 0 &&
+              WorldChunkGrid.GetChunkIndex(new Vec3(130, 0, 130)) == 15, "clamped map edges");
+        Check(!WorldChunkGrid.IsChunkActive(-1, -1) && !WorldChunkGrid.IsChunkActive(-1, 16) &&
+              !WorldChunkGrid.IsChunkActive(masks[0], 15), "inactive and invalid chunks");
+        var landmarks = new[] { Hub, new Vec3(0, 0, -50), new Vec3(-85, 0, 0), new Vec3(85, 4.5f, 5),
+            new Vec3(-85, 0, 90), new Vec3(90, -8, 90), new Vec3(0, 2.5f, 0) };
+        var labels = new HashSet<string>();
+        for (int i = 0; i < landmarks.Length; i++)
+        {
+            var zone = WorldChunkGrid.GetZoneAt(landmarks[i]);
+            Check((int)zone == i && labels.Add(WorldChunkGrid.GetZoneLabel(zone)), "world landmark " + i);
+        }
+        Check(WorldChunkGrid.GetZoneAt(new Vec3(54, 0, 50)) == WorldZone.T5_EnergyPit, "T5 rim staging transformers belong to T5");
+    }
+
+    static void Perks()
+    {
+        var p = new Phase3PerkState();
+        var replay = new Phase3PerkState();
+        p.EvaluateMilestones(false, 0.064f);
+        Check(!p.firstSaleGranted && p.pendingCount == 0 && !p.Choose(0), "no early draft");
+        replay.EvaluateMilestones(true, 1);
+        Check(replay.pendingCount == 15 && replay.draftsIssued == 15, "batched milestone catch-up");
+        for (int i = 0; i < 15; i++)
+        {
+            float ratio = i * 0.065f;
+            p.EvaluateMilestones(true, ratio);
+            p.EvaluateMilestones(true, ratio);
+            Check(p.Valid && p.pendingCount == 1 && p.draftsIssued == i + 1 && p.firstSaleGranted,
+                  "idempotent milestone " + i);
+            var c = p.currentChoices;
+            Check(c.Length == 3 && new HashSet<int>(c).Count == 3 && !p.Choose(-1) && !p.Choose(3),
+                  "unique offers and invalid slots " + i);
+            for (int k = 0; k < 3; k++)
+            {
+                bool legal = i >= 13 ? c[k] == 15 + k : c[k] >= 0 && c[k] < (i == 0 ? 4 : 15) && !p.picked[c[k]];
+                Check(legal && c[k] == replay.currentChoices[k], "seeded legal choice " + i + "/" + k);
+            }
+            int slot = i < 13 ? i % 3 : i - 13;
+            Check(p.Choose(slot) && replay.Choose(slot) && p.pendingCount == 0 && p.draftsCompleted == i + 1 &&
+                  (i >= 13 || p.picked[c[slot]]), "choose exactly once " + i);
+        }
+        p.EvaluateMilestones(true, 1);
+        Check(p.Valid && p.draftsCompleted == 15 && p.pendingCount == 0 && !p.Choose(1) &&
+              p.oneShotSaleBonusPct == 5 && p.oneShotNextHitBonus, "two fallback drafts and no sixteenth draft");
+        bool cs, ch, csp;
+        Check(p.ReplayHistory(out cs, out ch, out csp) && cs && ch && !csp, "full perk history replay");
+        Check(p.WasPerkChosen(15) && p.WasPerkChosen(16) && !p.WasPerkChosen(17), "one-shot perk provenance");
+        // Verify P1-01 perk effects (cargo +20%, singularity isolated from global pickup) & P2-03 int.MinValue seed safety.
+        var minSeedPerk = new Phase3PerkState { seed = int.MinValue };
+        minSeedPerk.EvaluateMilestones(true, 0.20f);
+        Check(minSeedPerk.Valid && minSeedPerk.Choose(0) && minSeedPerk.Choose(0), "int.MinValue seed safe");
+        var pSingularity = new Phase3PerkState();
+        pSingularity.picked[7] = true;
+        Check(Math.Abs(pSingularity.PickupRadiusMultiplier - 1f) < 0.0001f &&
+              Math.Abs(pSingularity.SingularityRadiusMultiplier - 1.2f) < 0.0001f, "singularity perk does not pollute walking magnet");
+        var vBonus = Vehicle(1);
+        var eBonus = new Phase3Economy { wallet = 500000 };
+        Check(eBonus.BuyVehicle(vBonus), "buy mech for cargo bonus test");
+        vBonus.ApplyCargoCapacityBonus(true);
+        Check(vBonus.cargo.capacitySlots == 288 && vBonus.IsValid(true) && !vBonus.IsValid(false), "cargo perk +20% tier 0");
+        Check(eBonus.BuyVehicleCargoUpgrade(vBonus, true) && vBonus.cargo.capacitySlots == 540 && vBonus.IsValid(true), "cargo perk +20% tier 1");
+        Check(Phase3Catalog.AcidGadgetSourceLevel == 3, "acid gadget fixed source level");
+    }
+
+    static string Encode(Phase3SaveSnapshot s)
+    {
+        using (var stream = new MemoryStream())
+        {
+            Json.WriteObject(stream, s);
+            return Encoding.UTF8.GetString(stream.ToArray());
+        }
+    }
+
+    static Phase3SaveSnapshot Decode(string text)
+    {
+        using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(text)))
+            return (Phase3SaveSnapshot)Json.ReadObject(stream);
+    }
+
+    static Phase3SaveSnapshot Populated(List<Phase3PartState> template)
+    {
+        var s = Fresh();
+        var e = s.economy;
+        e.wallet = e.startingGrant = 250000;
+        Check(e.BuyNextTool() && e.BuySortingUpgrade() && e.BuyGadget(Phase2Gadget.C4), "purchase setup");
+        s.equippedToolIndex = 1;
+        for (int i = 0; i < 3; i++) Check(e.BuyVehicle(s.vehicles[i]), "vehicle purchase " + i);
+        for (int i = 0; i < 4; i++) Check(e.BuyDrone(s.drones, Hub, ref s.nextDroneId), "drone purchase " + i);
+        Check(!e.BuyDrone(s.drones, Hub, ref s.nextDroneId) && s.nextDroneId == 5, "four-drone cap");
+        var p = s.parts[13];
+        var pile = new GroundPile2 { pileId = s.nextPileId++, position = p.position };
+        int count = p.ApplyHit(1, 100, DamageType.Blunt, DamageSourceKind.ToolNormal, false);
+        pile.stock.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, count, p.unitPrice, false));
+        s.groundPiles.Add(pile);
+        Check(s.Validate(template), "full ground yield");
+        Check(BatchTransferService.TryTransfer(pile.stock, e.bag, ref s.nextBatchId) == 12 &&
+              e.SellInventory(e.bag) == 12 && e.soldBaseValue == 120 && e.soldBonusValue == 6, "first sale");
+        for (int i = 0; i < 3; i++)
+        {
+            var v = s.vehicles[i];
+            Check(BatchTransferService.TryTransfer(pile.stock, v.cargo, ref s.nextBatchId, 12) == 12, "cargo transfer " + i);
+            v.RecallToGarage();
+        }
+        Check(s.vehicles[1].CompressCargo(ref s.nextBatchId) == 1 && s.Validate(template), "saved compressed cargo");
+        for (int i = 0; i < s.drones.Count; i++) s.drones[i].position = p.position;
+        int bag, vehicle, drones;
+        HaulerDroneService.RunSameFrameCollection(p.position, 2, e.bag, false, Hub, 0, null, s.drones, s.groundPiles,
+            Hub, ref s.nextBatchId, out bag, out vehicle, out drones);
+        Check(bag == 12 && vehicle == 0 && drones == 32 && pile.stock.TotalRawCount == 8, "four returning drones and bag");
+        Check(CompressionService.CollapseLoosePiles(s.groundPiles, p.position, 5, ref s.nextBatchId, ref s.nextPileId) == 1 &&
+              CompressionService.CollapseLoosePiles(s.groundPiles, p.position, 5, ref s.nextBatchId, ref s.nextPileId) == 0,
+              "black hole leaves existing compressed pile unchanged");
+        p = s.parts[14];
+        p.status.ApplyCryo();
+        p.status.ApplyAcid(Phase3Catalog.AcidGadgetSourceLevel);
+        p.status.Tick(0.25f);
+        p.meltStacks = 2;
+        p.resonantMarked = true;
+        count = p.ApplyHit(2, 50, DamageType.Cut, DamageSourceKind.ToolNormal, false);
+        var loose = new GroundPile2 { pileId = s.nextPileId++, position = p.position };
+        loose.stock.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, count, p.unitPrice, true));
+        s.groundPiles.Add(loose);
+        Check(e.ConsumeGadget(Phase2Gadget.C4), "C4 consumed once");
+        s.activeC4s.Add(new C4ChargeState { chargeId = s.nextChargeId++, targetPartId = p.id,
+            fallbackPosition = p.position, hardnessCap = 3, remainingFuse = 1.75f });
+        s.perks.EvaluateMilestones(true, s.ComputeClearRatio());
+        Check(count == 2 && s.perks.pendingCount == 2 && s.Validate(template), "sold + bag + vehicles + drones + ground");
+        return s;
+    }
+
+    static void SaveAndRecovery()
+    {
+        var template = Fresh().parts;
+        var fresh = Fresh();
+        Check(fresh.Validate(template) && !fresh.Validate(null), "new game and missing authoring");
+        var s = Populated(template);
+        string payload = Encode(s);
+        var copy = Decode(payload);
+        Check(copy.Validate(template), "populated JSON round trip");
+        copy.titan.Bind(copy.parts);
+        Check(copy.titan.TotalRemainingArmorParts == 12 && copy.drones[3].phase == DronePhase.Returning &&
+              copy.parts[14].status.acidNextTickDelay == 0.75f && copy.activeC4s[0].remainingFuse == 1.75f &&
+              copy.vehicles[1].unloadLock && copy.perks.currentChoices[1] == s.perks.currentChoices[1], "resumable state");
+
+        // Decode independently for each mutation to ensure one rejection cannot mask a later regression.
+        Action<string, Action<Phase3SaveSnapshot>> reject = (label, mutate) => {
+            var bad = Decode(payload);
+            mutate(bad);
+            Check(!bad.Validate(template), "reject " + label);
+        };
+        reject("wrong schema", x => x.schemaVersion = 2);
+        reject("out of bounds", x => x.playerPos.z = 140);
+        reject("missing part", x => x.parts.RemoveAt(4));
+        reject("reordered parts", x => x.parts.Reverse());
+        reject("moved part", x => x.parts[13].position.x += 1);
+        reject("hardness", x => x.parts[13].requiredToolLevel++);
+        reject("unit price", x => x.parts[13].unitPrice++);
+        reject("HP NaN", x => x.parts[14].hp = float.NaN);
+        reject("paid mask", x => x.parts[14].paidMask = 1);
+        reject("invalid acid timer", x => x.parts[14].status.acidNextTickDelay = 4);
+        reject("invalid melt", x => x.parts[14].meltStacks = 6);
+        reject("unearned wallet", x => x.economy.wallet++);
+        reject("inflated quote", x => { x.economy.soldBonusValue += 50; x.economy.wallet += 50; });
+        reject("raw count only", x => x.economy.soldRawCount++);
+        reject("base value only", x => x.economy.bag.batches[0].items[0].unitBasePrice++);
+        reject("oversized bag", x => x.economy.bag.capacitySlots++);
+        reject("tool not owned", x => x.equippedToolIndex = 2);
+        reject("lost cargo", x => x.vehicles[2].cargo.Clear());
+        reject("unowned vehicle cargo", x => x.vehicles[0].owned = false);
+        reject("vehicle capacity", x => x.vehicles[0].cargoTier++);
+        reject("duplicate vehicle", x => x.vehicles[2] = x.vehicles[0]);
+        reject("duplicate batch inside compressed cargo", x =>
+            x.vehicles[1].cargo.batches[0].items[0].batchId = x.economy.bag.batches[0].batchId);
+        reject("duplicate pile", x => x.groundPiles[0].pileId = x.groundPiles[1].pileId);
+        reject("missing drone", x => x.drones.RemoveAt(0));
+        reject("duplicate drone", x => x.drones[3].droneId = x.drones[0].droneId);
+        reject("idle drone carries cargo", x => x.drones[0].phase = DronePhase.Idle);
+        reject("excess gadget", x => x.economy.gadgetCounts[3] = 3);
+        reject("unknown C4 target", x => x.activeC4s[0].targetPartId = 9999);
+        reject("invalid C4 fuse", x => x.activeC4s[0].remainingFuse = -1);
+        reject("batch counter reuse", x => x.nextBatchId--);
+        reject("pile counter reuse", x => x.nextPileId--);
+        reject("drone counter reuse", x => x.nextDroneId--);
+        reject("drone counter jump", x => x.nextDroneId++);
+        reject("charge counter reuse", x => x.nextChargeId--);
+        reject("forged acid caster level", x => x.parts[14].status.acidCasterLevel = 8);
+        reject("forged loose sub-batch ID", x => x.economy.bag.batches[0].items[0].batchId = 999);
+        reject("forged premature oneShotSaleBonusPct", x => x.perks.oneShotSaleBonusPct = 5);
+        reject("forged premature oneShotNextHitBonus", x => x.perks.oneShotNextHitBonus = true);
+        reject("forged picked perk history", x => { x.perks.Choose(0); x.perks.picked[0] = !x.perks.picked[0]; });
+        reject("pending count", x => x.perks.pendingCount++);
+        reject("missing offer", x => x.perks.currentChoices = new int[0]);
+        reject("duplicate armor ID", x => x.titan.group1Ids[1] = x.titan.group1Ids[0]);
+        reject("premature armor unlock", x => x.parts[3].isLocked = false);
+        reject("damage to locked armor", x => x.parts[3].hp = 99);
+        reject("premature core unlock", x => { x.titan.coreUnlocked = true; x.parts[12].isLocked = false; });
+        reject("false victory", x => x.victory = true);
+
+        string dir = Path.Combine(Path.GetTempPath(), "Scrap Phase3 " + Guid.NewGuid().ToString("N"));
+        var storage = new Phase2AtomicSaveStorage(dir, "phase3_world.json");
+        Func<string, Phase3SaveSnapshot> load = text => {
+            var candidate = Decode(text);
+            return candidate.Validate(template) ? candidate : null;
+        };
+        try
+        {
+            Check(storage.LoadWithBackup(load) == null, "no prior save");
+            storage.WriteAtomic(payload);
+            copy.economy.wallet++;
+            storage.WriteAtomic(Encode(copy)); // Valid JSON with an invalid ledger.
+            var restored = storage.LoadWithBackup(load);
+            Check(storage.RecoveredFromBackup && restored != null && restored.economy.wallet == s.economy.wallet,
+                  "recover semantic corruption");
+            storage.WriteAtomic(Encode(restored));
+            Check(!storage.RecoveredFromBackup && File.ReadAllText(storage.BackupPath) == payload &&
+                  !File.Exists(storage.TempPath), "repair does not rotate corrupt primary into backup");
+            File.WriteAllText(storage.SavePath, "{");
+            File.WriteAllText(storage.BackupPath, "[");
+            bool refused = false;
+            try { storage.LoadWithBackup(load); }
+            catch (InvalidDataException) { refused = true; }
+            Check(refused && File.ReadAllText(storage.SavePath) == "{" && File.ReadAllText(storage.BackupPath) == "[",
+                  "both corrupt files preserved");
+        }
+        finally
+        {
+            File.Delete(storage.TempPath);
+            File.Delete(storage.SavePath);
+            File.Delete(storage.BackupPath);
+            Directory.Delete(dir);
+        }
+    }
+}

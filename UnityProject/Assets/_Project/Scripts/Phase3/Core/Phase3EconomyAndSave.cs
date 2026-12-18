@@ -1,0 +1,625 @@
+using System;
+using System.Collections.Generic;
+using ScrapBreaker.Phase2;
+
+namespace ScrapBreaker.Phase3
+{
+    // GDD §7: 4 Archetypes + 15 milestone drafts (first sale + every 6.5% cleared weight up to 91%)
+    // with fallback one-shot options when pool is exhausted.
+    [Serializable]
+    public sealed class Phase3PerkState
+    {
+        public const int TotalMilestones = 15;
+        public static readonly string[] PerkNames =
+        {
+            "引信标记 (爆破·伤害+12%)",
+            "弱点打击 (元素·弱点+15%)",
+            "回收接力 (自动·交付增伤15%)",
+            "重装冲撞 (载具·车斗+20%)",
+            "爆破扩容 (爆破·范围+20%)",
+            "极寒剥离 (元素·精件增幅)",
+            "蜂群超频 (自动·移速+25%)",
+            "奇点共振 (奇点·范围+20%)",
+            "轻装冲刺 (通用·移速+5%)",
+            "轻装冲刺 II (通用·移速+5%)",
+            "扩展磁感 (通用·拾取+5%)",
+            "扩展磁感 II (通用·拾取+5%)",
+            "急速冷却 (通用·冷却-5%)",
+            "急速冷却 II (通用·冷却-5%)",
+            "超频出力 (通用·伤害+8%)",
+            "临时报价 +5% (一次性)",
+            "下次强击 +10% (一次性)",
+            "终结疾行 +10% (15s)"
+        };
+
+        public int seed = 202603;
+        public int draftsIssued;
+        public int draftsCompleted;
+        public int pendingCount;
+        public int[] currentChoices = new int[0];
+        public int[] chosenSlotHistory = new int[0];
+        public bool[] picked = new bool[15];
+        public bool firstSaleGranted;
+        public int oneShotSaleBonusPct; // 0 or 5 (still capped by 1.40x)
+        public bool oneShotNextHitBonus;
+
+        public float DamageMultiplier
+        {
+            get
+            {
+                float m = 1f;
+                if (picked[0]) m += 0.12f;
+                if (picked[14]) m += 0.08f;
+                return m;
+            }
+        }
+
+        public float WeakpointDamageMultiplier
+        {
+            get { return picked[1] ? 1.15f : 1f; }
+        }
+
+        public float SingularityRadiusMultiplier
+        {
+            get { return picked[7] ? 1.20f : 1f; }
+        }
+
+        public bool HasVehicleCargoBonus
+        {
+            get { return picked != null && picked.Length > 3 && picked[3]; }
+        }
+
+        public float MoveSpeedMultiplier
+        {
+            get
+            {
+                float m = 1f;
+                if (picked[8]) m += 0.05f;
+                if (picked[9]) m += 0.05f;
+                return m;
+            }
+        }
+
+        public float PickupRadiusMultiplier
+        {
+            get
+            {
+                float m = 1f;
+                if (picked[10]) m += 0.05f;
+                if (picked[11]) m += 0.05f;
+                return m;
+            }
+        }
+
+        public float CooldownMultiplier
+        {
+            get
+            {
+                float m = 1f;
+                if (picked[12]) m -= 0.05f;
+                if (picked[13]) m -= 0.05f;
+                return Math.Max(0.75f, m);
+            }
+        }
+
+        public void EvaluateMilestones(bool hasSoldOnce, float clearRatio)
+        {
+            int targetDrafts = 0;
+            if (hasSoldOnce)
+            {
+                firstSaleGranted = true;
+                targetDrafts = 1;
+            }
+            if (clearRatio > 0f)
+            {
+                int weightDrafts = Math.Min(14, (int)Math.Floor(clearRatio / 0.065f + 0.0001f));
+                targetDrafts += weightDrafts;
+            }
+            if (targetDrafts > TotalMilestones) targetDrafts = TotalMilestones;
+            while (draftsIssued < targetDrafts)
+            {
+                draftsIssued++;
+                pendingCount++;
+            }
+            EnsureChoicesReady();
+        }
+
+        public void EnsureChoicesReady()
+        {
+            if (pendingCount <= 0 || (currentChoices != null && currentChoices.Length == 3)) return;
+            int drawIndex = draftsCompleted;
+
+            // First draft draws 3 from the 4 archetype openers [0..3]
+            if (drawIndex == 0)
+            {
+                int skip = (int)((uint)seed % 4u);
+                var list = new List<int>(3);
+                for (int i = 0; i < 4; i++) if (i != skip) list.Add(i);
+                currentChoices = list.ToArray();
+                return;
+            }
+
+            var pool = new List<int>();
+            for (int i = 0; i < 15; i++) if (!picked[i]) pool.Add(i);
+
+            if (pool.Count < 3)
+            {
+                // GDD §7 fallback 3 one-shot perks when permanent pool is exhausted
+                currentChoices = new[] { 15, 16, 17 };
+                return;
+            }
+
+            var chosen = new int[3];
+            uint h = unchecked((uint)(seed * 31 + drawIndex * 131 + 17));
+            for (int k = 0; k < 3; k++)
+            {
+                int idx = (int)(h % (uint)pool.Count);
+                chosen[k] = pool[idx];
+                pool.RemoveAt(idx);
+                h = unchecked(h * 1103515245u + 12345u);
+            }
+            currentChoices = chosen;
+        }
+
+        public bool Choose(int optionSlot)
+        {
+            if (pendingCount <= 0 || currentChoices == null || optionSlot < 0 || optionSlot >= currentChoices.Length)
+                return false;
+            int perkId = currentChoices[optionSlot];
+            if (perkId >= 0 && perkId < 15) picked[perkId] = true;
+            else if (perkId == 15) oneShotSaleBonusPct = 5;
+            else if (perkId == 16) oneShotNextHitBonus = true;
+            int oldLen = chosenSlotHistory != null ? chosenSlotHistory.Length : 0;
+            var nextHistory = new int[oldLen + 1];
+            for (int i = 0; i < oldLen; i++) nextHistory[i] = chosenSlotHistory[i];
+            nextHistory[oldLen] = optionSlot;
+            chosenSlotHistory = nextHistory;
+            pendingCount--;
+            draftsCompleted++;
+            currentChoices = new int[0];
+            EnsureChoicesReady();
+            return true;
+        }
+
+        public bool ReplayHistory(out bool choseSaleOneShot, out bool choseHitOneShot, out bool choseSprintOneShot)
+        {
+            choseSaleOneShot = false;
+            choseHitOneShot = false;
+            choseSprintOneShot = false;
+            if (!Valid) return false;
+            if (chosenSlotHistory == null || chosenSlotHistory.Length != draftsCompleted) return false;
+
+            var sim = new Phase3PerkState { seed = seed, draftsIssued = draftsIssued, pendingCount = draftsIssued };
+            sim.EnsureChoicesReady();
+            for (int i = 0; i < draftsCompleted; i++)
+            {
+                int slot = chosenSlotHistory[i];
+                if (sim.currentChoices == null || slot < 0 || slot >= sim.currentChoices.Length) return false;
+                int pid = sim.currentChoices[slot];
+                if (pid == 15) choseSaleOneShot = true;
+                else if (pid == 16) choseHitOneShot = true;
+                else if (pid == 17) choseSprintOneShot = true;
+                if (!sim.Choose(slot)) return false;
+            }
+            for (int i = 0; i < 15; i++)
+                if (sim.picked[i] != picked[i]) return false;
+            if (oneShotSaleBonusPct == 5 && !choseSaleOneShot) return false;
+            if (oneShotNextHitBonus && !choseHitOneShot) return false;
+            if (pendingCount > 0)
+            {
+                if (currentChoices == null || currentChoices.Length != 3 ||
+                    sim.currentChoices == null || sim.currentChoices.Length != 3) return false;
+                for (int i = 0; i < 3; i++)
+                    if (sim.currentChoices[i] != currentChoices[i]) return false;
+            }
+            else if (currentChoices != null && currentChoices.Length != 0)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        public bool WasPerkChosen(int perkId)
+        {
+            if (perkId >= 0 && perkId < 15) return picked != null && picked[perkId];
+            bool choseSale, choseHit, choseSprint;
+            if (!ReplayHistory(out choseSale, out choseHit, out choseSprint)) return false;
+            if (perkId == 15) return choseSale;
+            if (perkId == 16) return choseHit;
+            if (perkId == 17) return choseSprint;
+            return false;
+        }
+
+        public bool Valid
+        {
+            get
+            {
+                if (picked == null || picked.Length != 15) return false;
+                if (chosenSlotHistory == null || chosenSlotHistory.Length != draftsCompleted) return false;
+                if (draftsIssued < 0 || draftsIssued > TotalMilestones) return false;
+                if (draftsCompleted < 0 || draftsCompleted > draftsIssued) return false;
+                if (pendingCount != draftsIssued - draftsCompleted) return false;
+                if (oneShotSaleBonusPct != 0 && oneShotSaleBonusPct != 5) return false;
+                if (pendingCount > 0 && (currentChoices == null || currentChoices.Length != 3)) return false;
+                return true;
+            }
+        }
+    }
+
+    [Serializable]
+    public sealed class Phase3Economy
+    {
+        public long wallet;
+        public long startingGrant;
+        public long soldRawCount;
+        public long soldBaseValue;
+        public long soldBonusValue;
+        public long spentTotal;
+        public int highestToolLevel = 1; // 1..8 (sequentially unlocked)
+        public int bagTier;              // 0..6
+        public int magnetTier;           // 0..4
+        public int sortingTier;          // 0..3
+        public int ownedDrones;          // 0..4
+        public int[] gadgetCounts = new int[4];
+        public BatchInventory bag = new BatchInventory(12);
+
+        public int BagCapacity { get { return Phase3Catalog.BagCapacities[bagTier]; } }
+        public float MagnetRadius { get { return Phase3Catalog.MagnetRadii[magnetTier]; } }
+        public int SortingPercent { get { return Phase3Catalog.SortingPercents[sortingTier]; } }
+
+        public bool BuyNextTool()
+        {
+            if (highestToolLevel >= 8) return false;
+            long price = Phase3Catalog.Tools[highestToolLevel].price;
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            highestToolLevel++;
+            return true;
+        }
+
+        public bool BuyBagUpgrade()
+        {
+            if (bagTier + 1 >= Phase3Catalog.BagCapacities.Length) return false;
+            long price = Phase3Catalog.BagPrices[bagTier + 1];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            bagTier++;
+            bag.capacitySlots = Phase3Catalog.BagCapacities[bagTier];
+            return true;
+        }
+
+        public bool BuyMagnetUpgrade()
+        {
+            if (magnetTier + 1 >= Phase3Catalog.MagnetRadii.Length) return false;
+            long price = Phase3Catalog.MagnetPrices[magnetTier + 1];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            magnetTier++;
+            return true;
+        }
+
+        public bool BuySortingUpgrade()
+        {
+            if (sortingTier + 1 >= Phase3Catalog.SortingPercents.Length) return false;
+            long price = Phase3Catalog.SortingPrices[sortingTier + 1];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            sortingTier++;
+            return true;
+        }
+
+        public bool BuyVehicle(VehicleState vehicle)
+        {
+            if (vehicle == null || vehicle.owned) return false;
+            long price = vehicle.Spec.price;
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            vehicle.owned = true;
+            vehicle.RecallToGarage();
+            return true;
+        }
+
+        public bool BuyVehicleCargoUpgrade(VehicleState vehicle, bool hasCargoBonus = false)
+        {
+            if (vehicle == null || !vehicle.owned) return false;
+            var spec = vehicle.Spec;
+            if (vehicle.cargoTier + 1 >= spec.cargoCapacities.Length) return false;
+            long price = spec.cargoUpgradePrices[vehicle.cargoTier + 1];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            vehicle.cargoTier++;
+            vehicle.cargo.capacitySlots = vehicle.EffectiveCargoCapacity(hasCargoBonus);
+            return true;
+        }
+
+        public bool BuyDrone(List<HaulerDroneState> drones, Vec3 hubPos, ref int nextDroneId)
+        {
+            if (ownedDrones >= Phase3Catalog.MaxDrones) return false;
+            long price = Phase3Catalog.DronePrices[ownedDrones];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            ownedDrones++;
+            if (drones != null)
+            {
+                drones.Add(new HaulerDroneState
+                {
+                    droneId = nextDroneId++,
+                    phase = DronePhase.Idle,
+                    position = hubPos,
+                    cargo = new BatchInventory(8)
+                });
+            }
+            return true;
+        }
+
+        public bool BuyGadget(Phase2Gadget kind)
+        {
+            int idx = (int)kind;
+            if (idx < 0 || idx >= gadgetCounts.Length) return false;
+            if (gadgetCounts[idx] >= Phase2ShopDefs.MaxCarryPerConsumable) return false;
+            int price = Phase2ShopDefs.GadgetPrices[idx];
+            if (wallet < price) return false;
+            wallet -= price;
+            spentTotal += price;
+            gadgetCounts[idx]++;
+            return true;
+        }
+
+        public bool ConsumeGadget(Phase2Gadget kind)
+        {
+            int idx = (int)kind;
+            if (idx < 0 || idx >= gadgetCounts.Length || gadgetCounts[idx] <= 0) return false;
+            gadgetCounts[idx]--;
+            return true;
+        }
+
+        // GDD §4/§6: Whole-sale floor, sorting <= +15%, refined +25% on refined sub-batches only, strict 1.40x cap!
+        public int SellInventory(BatchInventory stock, int extraSortingPct = 0)
+        {
+            if (stock == null || !stock.Valid || stock.TotalRawCount == 0) return 0;
+            int sorting = Math.Min(15, Math.Max(0, SortingPercent + extraSortingPct));
+            int rawMoved = stock.TotalRawCount;
+            long baseVal = stock.TotalBaseValue;
+            long refinedBase = stock.TotalRefinedBaseValue;
+            long normalBase = baseVal - refinedBase;
+
+            int refinedPct = Math.Min(40, sorting + 25);
+            long totalBonus = (normalBase * sorting + refinedBase * refinedPct) / 100L;
+            long maxAllowedBonus = (baseVal * 40L) / 100L;
+            if (totalBonus > maxAllowedBonus) totalBonus = maxAllowedBonus;
+
+            soldRawCount += rawMoved;
+            soldBaseValue += baseVal;
+            soldBonusValue += totalBonus;
+            wallet += baseVal + totalBonus;
+            stock.Clear();
+            return rawMoved;
+        }
+    }
+
+    [Serializable]
+    public sealed class Phase3SaveSnapshot
+    {
+        public int schemaVersion = 3;
+        public int layoutVersion = 1;
+        public int runSeed = 202603;
+        public int nextBatchId = 100;
+        public int nextPileId = 100;
+        public int nextChargeId = 100;
+        public int nextDroneId = 1;
+        public int equippedToolIndex;
+        public Phase3Economy economy = new Phase3Economy();
+        public Phase3PerkState perks = new Phase3PerkState();
+        public List<Phase3PartState> parts = new List<Phase3PartState>();
+        public List<VehicleState> vehicles = new List<VehicleState>();
+        public List<GroundPile2> groundPiles = new List<GroundPile2>();
+        public List<C4ChargeState> activeC4s = new List<C4ChargeState>();
+        public List<HaulerDroneState> drones = new List<HaulerDroneState>();
+        public Titan12System titan = new Titan12System();
+        public Vec3 playerPos;
+        public bool victory;
+
+        public float ComputeClearRatio()
+        {
+            if (parts == null || parts.Count == 0) return 0f;
+            int cleared = 0;
+            for (int i = 0; i < parts.Count; i++)
+                if (parts[i].hp <= 0f) cleared++;
+            return (float)cleared / parts.Count;
+        }
+
+        // Full conservation + tamper validation across Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts.
+        public bool Validate(List<Phase3PartState> authoredTemplate)
+        {
+            if (schemaVersion != 3 || layoutVersion != 1 || runSeed < 0 || runSeed > 1000000000) return false;
+            if (nextBatchId <= 0 || nextPileId <= 0 || nextChargeId <= 0 || nextDroneId <= 0) return false;
+            if (economy == null || perks == null || perks.seed != runSeed || parts == null || authoredTemplate == null || titan == null)
+                return false;
+            bool choseSale, choseHit, choseSprint;
+            if (!perks.ReplayHistory(out choseSale, out choseHit, out choseSprint)) return false;
+            if (parts.Count != authoredTemplate.Count) return false;
+            if (economy.highestToolLevel < 1 || economy.highestToolLevel > 8) return false;
+            if (equippedToolIndex < 0 || equippedToolIndex >= economy.highestToolLevel) return false;
+            if (economy.bagTier < 0 || economy.bagTier >= Phase3Catalog.BagCapacities.Length) return false;
+            if (economy.magnetTier < 0 || economy.magnetTier >= Phase3Catalog.MagnetRadii.Length) return false;
+            if (economy.sortingTier < 0 || economy.sortingTier >= Phase3Catalog.SortingPercents.Length) return false;
+            if (economy.bag == null || economy.bag.capacitySlots != economy.BagCapacity || !economy.bag.Valid) return false;
+            if (economy.wallet < 0 || economy.spentTotal < 0 || economy.startingGrant < 0 ||
+                economy.soldRawCount < 0 || economy.soldBaseValue < 0 || economy.soldBonusValue < 0)
+                return false;
+            if (economy.soldBonusValue > (economy.soldBaseValue * 40L) / 100L) return false;
+            if (economy.wallet + economy.spentTotal != economy.startingGrant + economy.soldBaseValue + economy.soldBonusValue)
+                return false;
+            if (!Vec3.IsFinite(playerPos) ||
+                Math.Abs(playerPos.x) > 132f || Math.Abs(playerPos.z) > 132f ||
+                playerPos.y < -14f || playerPos.y > 40f)
+                return false;
+
+            if (economy.ownedDrones < 0 || economy.ownedDrones > Phase3Catalog.MaxDrones) return false;
+            if (drones == null || drones.Count != economy.ownedDrones) return false;
+            if (economy.gadgetCounts == null || economy.gadgetCounts.Length != 4) return false;
+            for (int i = 0; i < 4; i++)
+                if (economy.gadgetCounts[i] < 0 || economy.gadgetCounts[i] > Phase2ShopDefs.MaxCarryPerConsumable) return false;
+
+            var seenBatchIds = new HashSet<int>();
+            int maxBatchId = 0;
+            if (!TrackBatches(economy.bag, seenBatchIds, ref maxBatchId)) return false;
+
+            long accountedRaw = economy.soldRawCount + economy.bag.TotalRawCount;
+            long accountedVal = economy.soldBaseValue + economy.bag.TotalBaseValue;
+
+            // Validate 3 vehicles (order, ownership/tier lock, +20% cargo perk awareness)
+            if (vehicles == null || vehicles.Count != 3) return false;
+            bool hasCargoBonus = perks.HasVehicleCargoBonus;
+            var seenVehicleIds = new HashSet<int>();
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                var v = vehicles[i];
+                if (v == null || v.kind != (VehicleKind)i || v.recallLocked || (!v.owned && v.cargoTier != 0) ||
+                    !v.IsValid(hasCargoBonus) || !seenVehicleIds.Add(v.vehicleId)) return false;
+                if (!TrackBatches(v.cargo, seenBatchIds, ref maxBatchId)) return false;
+                accountedRaw += v.cargo.TotalRawCount;
+                accountedVal += v.cargo.TotalBaseValue;
+            }
+
+            // Validate ground piles
+            if (groundPiles == null) return false;
+            var seenPileIds = new HashSet<int>();
+            int maxPileId = 0;
+            for (int i = 0; i < groundPiles.Count; i++)
+            {
+                var p = groundPiles[i];
+                if (p == null || !p.Valid || !seenPileIds.Add(p.pileId)) return false;
+                if (p.pileId > maxPileId) maxPileId = p.pileId;
+                if (!TrackBatches(p.stock, seenBatchIds, ref maxBatchId)) return false;
+                accountedRaw += p.stock.TotalRawCount;
+                accountedVal += p.stock.TotalBaseValue;
+            }
+
+            // Validate drones (strict sequential IDs 1..Count and exact nextDroneId == Count + 1)
+            for (int i = 0; i < drones.Count; i++)
+            {
+                var d = drones[i];
+                if (d == null || !d.Valid || d.droneId != i + 1 || (uint)d.phase > (uint)DronePhase.Returning) return false;
+                if (!TrackBatches(d.cargo, seenBatchIds, ref maxBatchId)) return false;
+                accountedRaw += d.cargo.TotalRawCount;
+                accountedVal += d.cargo.TotalBaseValue;
+            }
+
+            if (nextBatchId <= maxBatchId || nextPileId <= maxPileId || nextDroneId != drones.Count + 1) return false;
+
+            // Validate authored parts
+            var seenPartIds = new HashSet<int>();
+            long paidRaw = 0;
+            long paidVal = 0;
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var p = parts[i];
+                var t = authoredTemplate[i];
+                if (p == null || t == null || !seenPartIds.Add(p.id)) return false;
+                if (p.id != t.id || p.parentObjectId != t.parentObjectId || p.zoneId != t.zoneId ||
+                    p.requiredToolLevel != t.requiredToolLevel || p.maxHp != t.maxHp ||
+                    p.pieces != t.pieces || p.unitPrice != t.unitPrice || p.pickupKind != t.pickupKind ||
+                    p.chunkIndex != t.chunkIndex || p.titanGroup != t.titanGroup ||
+                    p.isTitanPart != t.isTitanPart || p.isTitanCore != t.isTitanCore || p.isWood != t.isWood)
+                    return false;
+                if (!p.isTitanPart && !p.isTitanCore && p.isLocked != t.isLocked) return false;
+                if (!Vec3.IsFinite(p.position) || Vec3.Distance(p.position, t.position) > 0.02f) return false;
+                if (float.IsNaN(p.hp) || float.IsInfinity(p.hp) || p.hp < 0f || p.hp > p.maxHp) return false;
+                if (!Phase2PartState.IsPaidMaskConsistent(p.hp, p.maxHp, p.paidMask)) return false;
+                if (p.status == null || !p.status.Valid) return false;
+                if (p.status.HasAcid && p.status.acidCasterLevel != Phase3Catalog.AcidGadgetSourceLevel) return false;
+                if (p.meltStacks < 0 || p.meltStacks > 5) return false;
+                if (p.hp <= 0f && (p.status.HasCryo || p.status.HasAcid || p.meltStacks != 0 || p.resonantMarked))
+                    return false;
+
+                int paid = Phase2PartState.PaidPieces(p.paidMask, p.pieces);
+                paidRaw += paid;
+                paidVal += (long)paid * p.unitPrice;
+            }
+
+            // Validate C4s
+            if (activeC4s == null) return false;
+            var seenChargeIds = new HashSet<int>();
+            int maxChargeId = 0;
+            for (int i = 0; i < activeC4s.Count; i++)
+            {
+                var c = activeC4s[i];
+                if (c == null || !c.Valid || !seenChargeIds.Add(c.chargeId)) return false;
+                if (c.chargeId > maxChargeId) maxChargeId = c.chargeId;
+                if (c.targetPartId > 0 && !seenPartIds.Contains(c.targetPartId)) return false;
+            }
+            if (nextChargeId <= maxChargeId) return false;
+
+            if (accountedRaw != paidRaw || accountedVal != paidVal) return false;
+
+            // Validate 12-part + core Titan group locks
+            var seenTitanIds = new HashSet<int>();
+            bool prevCleared = true;
+            for (int g = 0; g < 4; g++)
+            {
+                var ids = titan.GetGroupIds(g);
+                if (ids == null || ids.Length != 3) return false;
+                int alive = 0;
+                for (int k = 0; k < 3; k++)
+                {
+                    if (!seenTitanIds.Add(ids[k])) return false;
+                    var tp = FindPart(parts, ids[k]);
+                    if (tp == null || !tp.isTitanPart || tp.titanGroup != g) return false;
+                    if (tp.isLocked == prevCleared) return false;
+                    if (!prevCleared && tp.hp < tp.maxHp) return false;
+                    if (tp.hp > 0f) alive++;
+                }
+                prevCleared = prevCleared && (alive == 0);
+            }
+
+            var core = FindPart(parts, titan.corePartId);
+            if (core == null || !core.isTitanCore || !seenTitanIds.Add(core.id)) return false;
+            if (titan.coreUnlocked != prevCleared) return false;
+            if (core.isLocked == prevCleared) return false;
+            if (!prevCleared && core.hp < core.maxHp) return false;
+            bool coreDead = core.hp <= 0f;
+            if (titan.coreDestroyed != coreDead || victory != coreDead) return false;
+
+            return true;
+        }
+
+        static Phase3PartState FindPart(List<Phase3PartState> list, int id)
+        {
+            for (int i = 0; i < list.Count; i++)
+                if (list[i].id == id) return list[i];
+            return null;
+        }
+
+        static bool TrackBatches(BatchInventory inv, HashSet<int> seen, ref int maxId)
+        {
+            for (int i = 0; i < inv.batches.Count; i++)
+            {
+                var b = inv.batches[i];
+                if (!seen.Add(b.batchId)) return false;
+                if (b.batchId > maxId) maxId = b.batchId;
+                if (b.isCompressed)
+                {
+                    for (int k = 0; k < b.items.Count; k++)
+                    {
+                        int sid = b.items[k].batchId;
+                        if (!seen.Add(sid)) return false;
+                        if (sid > maxId) maxId = sid;
+                    }
+                }
+                else if (b.items == null || b.items.Count != 1 || b.items[0].batchId != b.batchId)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+}
