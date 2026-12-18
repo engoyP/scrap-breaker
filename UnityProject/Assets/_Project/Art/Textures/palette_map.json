@@ -1,0 +1,1482 @@
+{
+  "version": 2,
+  "textureSize": 512,
+  "grid": 8,
+  "cellSizePx": 64,
+  "uvSafeInsetPx": 4,
+  "convention": "UV (0,0) = bottom-left (Unity/Blender standard)",
+  "entries": [
+    {
+      "index": 0,
+      "id": "env_midnight_ground",
+      "name": "深夜地坪",
+      "category": "Environment",
+      "row": 0,
+      "col": 0,
+      "hex": "#141B29",
+      "metallic": 0.05,
+      "smoothness": 0.25,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.9375
+      ],
+      "uvBounds": [
+        0.00781,
+        0.88281,
+        0.11719,
+        0.99219
+      ]
+    },
+    {
+      "index": 1,
+      "id": "env_asphalt_dark",
+      "name": "暗夜柏油",
+      "category": "Environment",
+      "row": 0,
+      "col": 1,
+      "hex": "#1B2230",
+      "metallic": 0.05,
+      "smoothness": 0.2,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.9375
+      ],
+      "uvBounds": [
+        0.13281,
+        0.88281,
+        0.24219,
+        0.99219
+      ]
+    },
+    {
+      "index": 2,
+      "id": "env_concrete_slate",
+      "name": "工业混凝土",
+      "category": "Environment",
+      "row": 0,
+      "col": 2,
+      "hex": "#2D3748",
+      "metallic": 0.05,
+      "smoothness": 0.22,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.9375
+      ],
+      "uvBounds": [
+        0.25781,
+        0.88281,
+        0.36719,
+        0.99219
+      ]
+    },
+    {
+      "index": 3,
+      "id": "env_concrete_light",
+      "name": "冷灰水泥",
+      "category": "Environment",
+      "row": 0,
+      "col": 3,
+      "hex": "#4A5568",
+      "metallic": 0.05,
+      "smoothness": 0.25,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.9375
+      ],
+      "uvBounds": [
+        0.38281,
+        0.88281,
+        0.49219,
+        0.99219
+      ]
+    },
+    {
+      "index": 4,
+      "id": "env_steel_plate",
+      "name": "防滑钢板",
+      "category": "Environment",
+      "row": 0,
+      "col": 4,
+      "hex": "#38465A",
+      "metallic": 0.72,
+      "smoothness": 0.5,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.9375
+      ],
+      "uvBounds": [
+        0.50781,
+        0.88281,
+        0.61719,
+        0.99219
+      ]
+    },
+    {
+      "index": 5,
+      "id": "env_pit_bedrock",
+      "name": "深坑岩层",
+      "category": "Environment",
+      "row": 0,
+      "col": 5,
+      "hex": "#0F1524",
+      "metallic": 0.1,
+      "smoothness": 0.18,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.9375
+      ],
+      "uvBounds": [
+        0.63281,
+        0.88281,
+        0.74219,
+        0.99219
+      ]
+    },
+    {
+      "index": 6,
+      "id": "env_hub_deck",
+      "name": "回收站平台",
+      "category": "Environment",
+      "row": 0,
+      "col": 6,
+      "hex": "#233044",
+      "metallic": 0.55,
+      "smoothness": 0.55,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.9375
+      ],
+      "uvBounds": [
+        0.75781,
+        0.88281,
+        0.86719,
+        0.99219
+      ]
+    },
+    {
+      "index": 7,
+      "id": "env_hazard_black",
+      "name": "警示黑漆",
+      "category": "Environment",
+      "row": 0,
+      "col": 7,
+      "hex": "#11151C",
+      "metallic": 0.2,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.9375
+      ],
+      "uvBounds": [
+        0.88281,
+        0.88281,
+        0.99219,
+        0.99219
+      ]
+    },
+    {
+      "index": 8,
+      "id": "mat_wood_crate",
+      "name": "工业木箱",
+      "category": "Material",
+      "row": 1,
+      "col": 0,
+      "hex": "#7A5638",
+      "metallic": 0,
+      "smoothness": 0.18,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.8125
+      ],
+      "uvBounds": [
+        0.00781,
+        0.75781,
+        0.11719,
+        0.86719
+      ]
+    },
+    {
+      "index": 9,
+      "id": "mat_wood_dark",
+      "name": "受潮深木",
+      "category": "Material",
+      "row": 1,
+      "col": 1,
+      "hex": "#523824",
+      "metallic": 0,
+      "smoothness": 0.15,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.8125
+      ],
+      "uvBounds": [
+        0.13281,
+        0.75781,
+        0.24219,
+        0.86719
+      ]
+    },
+    {
+      "index": 10,
+      "id": "mat_rubber_tire",
+      "name": "旧轮胎橡胶",
+      "category": "Material",
+      "row": 1,
+      "col": 2,
+      "hex": "#1E2128",
+      "metallic": 0,
+      "smoothness": 0.14,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.8125
+      ],
+      "uvBounds": [
+        0.25781,
+        0.75781,
+        0.36719,
+        0.86719
+      ]
+    },
+    {
+      "index": 11,
+      "id": "mat_rust_heavy",
+      "name": "重度锈铁",
+      "category": "Material",
+      "row": 1,
+      "col": 3,
+      "hex": "#6E3524",
+      "metallic": 0.35,
+      "smoothness": 0.2,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.8125
+      ],
+      "uvBounds": [
+        0.38281,
+        0.75781,
+        0.49219,
+        0.86719
+      ]
+    },
+    {
+      "index": 12,
+      "id": "mat_rust_orange",
+      "name": "氧化锈橙",
+      "category": "Material",
+      "row": 1,
+      "col": 4,
+      "hex": "#9A4A28",
+      "metallic": 0.3,
+      "smoothness": 0.24,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.8125
+      ],
+      "uvBounds": [
+        0.50781,
+        0.75781,
+        0.61719,
+        0.86719
+      ]
+    },
+    {
+      "index": 13,
+      "id": "mat_gunmetal",
+      "name": "枪灰结构钢",
+      "category": "Material",
+      "row": 1,
+      "col": 5,
+      "hex": "#3A4352",
+      "metallic": 0.82,
+      "smoothness": 0.52,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.8125
+      ],
+      "uvBounds": [
+        0.63281,
+        0.75781,
+        0.74219,
+        0.86719
+      ]
+    },
+    {
+      "index": 14,
+      "id": "mat_brushed_steel",
+      "name": "拉丝亮钢",
+      "category": "Material",
+      "row": 1,
+      "col": 6,
+      "hex": "#7B8A9E",
+      "metallic": 0.88,
+      "smoothness": 0.65,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.8125
+      ],
+      "uvBounds": [
+        0.75781,
+        0.75781,
+        0.86719,
+        0.86719
+      ]
+    },
+    {
+      "index": 15,
+      "id": "mat_copper_coil",
+      "name": "工业紫铜",
+      "category": "Material",
+      "row": 1,
+      "col": 7,
+      "hex": "#B56B45",
+      "metallic": 0.85,
+      "smoothness": 0.6,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.8125
+      ],
+      "uvBounds": [
+        0.88281,
+        0.75781,
+        0.99219,
+        0.86719
+      ]
+    },
+    {
+      "index": 16,
+      "id": "t1_drum_teal",
+      "name": "T1 铁皮桶青",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 0,
+      "hex": "#2F6F7E",
+      "metallic": 0.45,
+      "smoothness": 0.42,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.6875
+      ],
+      "uvBounds": [
+        0.00781,
+        0.63281,
+        0.11719,
+        0.74219
+      ]
+    },
+    {
+      "index": 17,
+      "id": "t1_fridge_ice",
+      "name": "T1 旧家电白灰",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 1,
+      "hex": "#8EA2B5",
+      "metallic": 0.2,
+      "smoothness": 0.55,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.6875
+      ],
+      "uvBounds": [
+        0.13281,
+        0.63281,
+        0.24219,
+        0.74219
+      ]
+    },
+    {
+      "index": 18,
+      "id": "t2_car_cobalt",
+      "name": "T2 废车钴蓝",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 2,
+      "hex": "#2C588C",
+      "metallic": 0.6,
+      "smoothness": 0.62,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.6875
+      ],
+      "uvBounds": [
+        0.25781,
+        0.63281,
+        0.36719,
+        0.74219
+      ]
+    },
+    {
+      "index": 19,
+      "id": "t2_car_crimson",
+      "name": "T2 废车暗红",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 3,
+      "hex": "#8F2D36",
+      "metallic": 0.55,
+      "smoothness": 0.58,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.6875
+      ],
+      "uvBounds": [
+        0.38281,
+        0.63281,
+        0.49219,
+        0.74219
+      ]
+    },
+    {
+      "index": 20,
+      "id": "t2_forklift_amber",
+      "name": "T2 叉车工业黄",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 4,
+      "hex": "#C78A24",
+      "metallic": 0.4,
+      "smoothness": 0.5,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.6875
+      ],
+      "uvBounds": [
+        0.50781,
+        0.63281,
+        0.61719,
+        0.74219
+      ]
+    },
+    {
+      "index": 21,
+      "id": "t2_container_olive",
+      "name": "T2 集装箱军绿",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 5,
+      "hex": "#3B5949",
+      "metallic": 0.45,
+      "smoothness": 0.38,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.6875
+      ],
+      "uvBounds": [
+        0.63281,
+        0.63281,
+        0.74219,
+        0.74219
+      ]
+    },
+    {
+      "index": 22,
+      "id": "t3_furnace_charcoal",
+      "name": "T3 炼钢炭黑",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 6,
+      "hex": "#242933",
+      "metallic": 0.78,
+      "smoothness": 0.42,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.6875
+      ],
+      "uvBounds": [
+        0.75781,
+        0.63281,
+        0.86719,
+        0.74219
+      ]
+    },
+    {
+      "index": 23,
+      "id": "t3_girder_oxide",
+      "name": "T3 防锈红漆钢",
+      "category": "Zone_T1_T3",
+      "row": 2,
+      "col": 7,
+      "hex": "#7A2E2B",
+      "metallic": 0.68,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.6875
+      ],
+      "uvBounds": [
+        0.88281,
+        0.63281,
+        0.99219,
+        0.74219
+      ]
+    },
+    {
+      "index": 24,
+      "id": "t4_hull_navy",
+      "name": "T4 船体深海蓝",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 0,
+      "hex": "#1F3A52",
+      "metallic": 0.75,
+      "smoothness": 0.5,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.5625
+      ],
+      "uvBounds": [
+        0.00781,
+        0.50781,
+        0.11719,
+        0.61719
+      ]
+    },
+    {
+      "index": 25,
+      "id": "t4_crane_gold",
+      "name": "T4 塔吊警戒黄",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 1,
+      "hex": "#D69E2E",
+      "metallic": 0.45,
+      "smoothness": 0.52,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.5625
+      ],
+      "uvBounds": [
+        0.13281,
+        0.50781,
+        0.24219,
+        0.61719
+      ]
+    },
+    {
+      "index": 26,
+      "id": "t4_propeller_bronze",
+      "name": "T4 螺旋桨青铜",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 2,
+      "hex": "#8F7143",
+      "metallic": 0.85,
+      "smoothness": 0.58,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.5625
+      ],
+      "uvBounds": [
+        0.25781,
+        0.50781,
+        0.36719,
+        0.61719
+      ]
+    },
+    {
+      "index": 27,
+      "id": "t5_transformer_indigo",
+      "name": "T5 变压器深靛",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 3,
+      "hex": "#28315A",
+      "metallic": 0.7,
+      "smoothness": 0.56,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.5625
+      ],
+      "uvBounds": [
+        0.38281,
+        0.50781,
+        0.49219,
+        0.61719
+      ]
+    },
+    {
+      "index": 28,
+      "id": "t5_cryo_tank_silver",
+      "name": "T5 低温罐冷银",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 4,
+      "hex": "#94ACC2",
+      "metallic": 0.85,
+      "smoothness": 0.72,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.5625
+      ],
+      "uvBounds": [
+        0.50781,
+        0.50781,
+        0.61719,
+        0.61719
+      ]
+    },
+    {
+      "index": 29,
+      "id": "t5_armor_graphite",
+      "name": "T5 防爆石墨甲",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 5,
+      "hex": "#202630",
+      "metallic": 0.85,
+      "smoothness": 0.48,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.5625
+      ],
+      "uvBounds": [
+        0.63281,
+        0.50781,
+        0.74219,
+        0.61719
+      ]
+    },
+    {
+      "index": 30,
+      "id": "t6_titan_obsidian",
+      "name": "T6 泰坦暗钛黑",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 6,
+      "hex": "#161B26",
+      "metallic": 0.9,
+      "smoothness": 0.6,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.5625
+      ],
+      "uvBounds": [
+        0.75781,
+        0.50781,
+        0.86719,
+        0.61719
+      ]
+    },
+    {
+      "index": 31,
+      "id": "t6_titan_alloy",
+      "name": "T6 泰坦冷白钛",
+      "category": "Zone_T4_T6",
+      "row": 3,
+      "col": 7,
+      "hex": "#B4C4D8",
+      "metallic": 0.9,
+      "smoothness": 0.72,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.5625
+      ],
+      "uvBounds": [
+        0.88281,
+        0.50781,
+        0.99219,
+        0.61719
+      ]
+    },
+    {
+      "index": 32,
+      "id": "tool_body_yellow",
+      "name": "工装工具亮黄",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 0,
+      "hex": "#E6A822",
+      "metallic": 0.35,
+      "smoothness": 0.55,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.4375
+      ],
+      "uvBounds": [
+        0.00781,
+        0.38281,
+        0.11719,
+        0.49219
+      ]
+    },
+    {
+      "index": 33,
+      "id": "tool_accent_orange",
+      "name": "重工橙涂装",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 1,
+      "hex": "#D95D2B",
+      "metallic": 0.35,
+      "smoothness": 0.52,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.4375
+      ],
+      "uvBounds": [
+        0.13281,
+        0.38281,
+        0.24219,
+        0.49219
+      ]
+    },
+    {
+      "index": 34,
+      "id": "tool_grip_carbon",
+      "name": "碳纤维握柄",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 2,
+      "hex": "#1D222B",
+      "metallic": 0.15,
+      "smoothness": 0.35,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.4375
+      ],
+      "uvBounds": [
+        0.25781,
+        0.38281,
+        0.36719,
+        0.49219
+      ]
+    },
+    {
+      "index": 35,
+      "id": "veh_trike_cyan",
+      "name": "三轮斗车青漆",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 3,
+      "hex": "#2A7B88",
+      "metallic": 0.5,
+      "smoothness": 0.56,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.4375
+      ],
+      "uvBounds": [
+        0.38281,
+        0.38281,
+        0.49219,
+        0.49219
+      ]
+    },
+    {
+      "index": 36,
+      "id": "veh_mech_titanium",
+      "name": "机甲重装灰",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 4,
+      "hex": "#434E61",
+      "metallic": 0.82,
+      "smoothness": 0.58,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.4375
+      ],
+      "uvBounds": [
+        0.50781,
+        0.38281,
+        0.61719,
+        0.49219
+      ]
+    },
+    {
+      "index": 37,
+      "id": "veh_skiff_cobalt",
+      "name": "悬浮快艇深蓝",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 5,
+      "hex": "#1B4D89",
+      "metallic": 0.78,
+      "smoothness": 0.72,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.4375
+      ],
+      "uvBounds": [
+        0.63281,
+        0.38281,
+        0.74219,
+        0.49219
+      ]
+    },
+    {
+      "index": 38,
+      "id": "gadget_c4_olive",
+      "name": "C4 战术壳体",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 6,
+      "hex": "#394A40",
+      "metallic": 0.25,
+      "smoothness": 0.4,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.4375
+      ],
+      "uvBounds": [
+        0.75781,
+        0.38281,
+        0.86719,
+        0.49219
+      ]
+    },
+    {
+      "index": 39,
+      "id": "gadget_singularity",
+      "name": "黑洞外壳深紫",
+      "category": "Tools_Vehicles",
+      "row": 4,
+      "col": 7,
+      "hex": "#2D1E42",
+      "metallic": 0.8,
+      "smoothness": 0.68,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.4375
+      ],
+      "uvBounds": [
+        0.88281,
+        0.38281,
+        0.99219,
+        0.49219
+      ]
+    },
+    {
+      "index": 40,
+      "id": "emit_weakpoint_cyan",
+      "name": "弱点电光青",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 0,
+      "hex": "#00F0FF",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2.6,
+      "uvCenter": [
+        0.0625,
+        0.3125
+      ],
+      "uvBounds": [
+        0.00781,
+        0.25781,
+        0.11719,
+        0.36719
+      ]
+    },
+    {
+      "index": 41,
+      "id": "emit_rare_gold",
+      "name": "稀土精件霓虹金",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 1,
+      "hex": "#FFD23F",
+      "metallic": 0.25,
+      "smoothness": 0.88,
+      "emissive": true,
+      "emissionIntensity": 2.4,
+      "uvCenter": [
+        0.1875,
+        0.3125
+      ],
+      "uvBounds": [
+        0.13281,
+        0.25781,
+        0.24219,
+        0.36719
+      ]
+    },
+    {
+      "index": 42,
+      "id": "emit_alert_crimson",
+      "name": "过载/C4 警报红",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 2,
+      "hex": "#FF2E54",
+      "metallic": 0.1,
+      "smoothness": 0.82,
+      "emissive": true,
+      "emissionIntensity": 2.8,
+      "uvCenter": [
+        0.3125,
+        0.3125
+      ],
+      "uvBounds": [
+        0.25781,
+        0.25781,
+        0.36719,
+        0.36719
+      ]
+    },
+    {
+      "index": 43,
+      "id": "emit_hub_emerald",
+      "name": "回收站安全绿",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 3,
+      "hex": "#2CE89B",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2.2,
+      "uvCenter": [
+        0.4375,
+        0.3125
+      ],
+      "uvBounds": [
+        0.38281,
+        0.25781,
+        0.49219,
+        0.36719
+      ]
+    },
+    {
+      "index": 44,
+      "id": "emit_beacon_amber",
+      "name": "导航信标琥珀光",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 4,
+      "hex": "#FF9F1C",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2.5,
+      "uvCenter": [
+        0.5625,
+        0.3125
+      ],
+      "uvBounds": [
+        0.50781,
+        0.25781,
+        0.61719,
+        0.36719
+      ]
+    },
+    {
+      "index": 45,
+      "id": "emit_cryo_ice",
+      "name": "液氮脆化冰蓝",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 5,
+      "hex": "#70E8FF",
+      "metallic": 0.1,
+      "smoothness": 0.9,
+      "emissive": true,
+      "emissionIntensity": 2.4,
+      "uvCenter": [
+        0.6875,
+        0.3125
+      ],
+      "uvBounds": [
+        0.63281,
+        0.25781,
+        0.74219,
+        0.36719
+      ]
+    },
+    {
+      "index": 46,
+      "id": "emit_acid_lime",
+      "name": "强酸腐蚀荧光绿",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 6,
+      "hex": "#7CFF3A",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2.5,
+      "uvCenter": [
+        0.8125,
+        0.3125
+      ],
+      "uvBounds": [
+        0.75781,
+        0.25781,
+        0.86719,
+        0.36719
+      ]
+    },
+    {
+      "index": 47,
+      "id": "emit_quantum_violet",
+      "name": "量子解构霓虹紫",
+      "category": "Emissive_Core",
+      "row": 5,
+      "col": 7,
+      "hex": "#B84CFF",
+      "metallic": 0.15,
+      "smoothness": 0.9,
+      "emissive": true,
+      "emissionIntensity": 3,
+      "uvCenter": [
+        0.9375,
+        0.3125
+      ],
+      "uvBounds": [
+        0.88281,
+        0.25781,
+        0.99219,
+        0.36719
+      ]
+    },
+    {
+      "index": 48,
+      "id": "emit_weld_hot",
+      "name": "热熔切口炽橙",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 0,
+      "hex": "#FF6B2B",
+      "metallic": 0.1,
+      "smoothness": 0.8,
+      "emissive": true,
+      "emissionIntensity": 2.8,
+      "uvCenter": [
+        0.0625,
+        0.1875
+      ],
+      "uvBounds": [
+        0.00781,
+        0.13281,
+        0.11719,
+        0.24219
+      ]
+    },
+    {
+      "index": 49,
+      "id": "emit_sonic_magenta",
+      "name": "声波共振洋红",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 1,
+      "hex": "#FF3EA5",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2.4,
+      "uvCenter": [
+        0.1875,
+        0.1875
+      ],
+      "uvBounds": [
+        0.13281,
+        0.13281,
+        0.24219,
+        0.24219
+      ]
+    },
+    {
+      "index": 50,
+      "id": "emit_titan_core",
+      "name": "泰坦核心炽白青",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 2,
+      "hex": "#C2FCFF",
+      "metallic": 0.1,
+      "smoothness": 0.95,
+      "emissive": true,
+      "emissionIntensity": 3.6,
+      "uvCenter": [
+        0.3125,
+        0.1875
+      ],
+      "uvBounds": [
+        0.25781,
+        0.13281,
+        0.36719,
+        0.24219
+      ]
+    },
+    {
+      "index": 51,
+      "id": "emit_headlight_warm",
+      "name": "载具大灯暖白",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 3,
+      "hex": "#FFF2CC",
+      "metallic": 0.05,
+      "smoothness": 0.9,
+      "emissive": true,
+      "emissionIntensity": 2.2,
+      "uvCenter": [
+        0.4375,
+        0.1875
+      ],
+      "uvBounds": [
+        0.38281,
+        0.13281,
+        0.49219,
+        0.24219
+      ]
+    },
+    {
+      "index": 52,
+      "id": "emit_hud_screen_blue",
+      "name": "终端屏幕微蓝",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 4,
+      "hex": "#1D8FE1",
+      "metallic": 0.1,
+      "smoothness": 0.82,
+      "emissive": true,
+      "emissionIntensity": 1.6,
+      "uvCenter": [
+        0.5625,
+        0.1875
+      ],
+      "uvBounds": [
+        0.50781,
+        0.13281,
+        0.61719,
+        0.24219
+      ]
+    },
+    {
+      "index": 53,
+      "id": "emit_drone_ring",
+      "name": "无人机指示青",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 5,
+      "hex": "#38D9FF",
+      "metallic": 0.1,
+      "smoothness": 0.85,
+      "emissive": true,
+      "emissionIntensity": 2,
+      "uvCenter": [
+        0.6875,
+        0.1875
+      ],
+      "uvBounds": [
+        0.63281,
+        0.13281,
+        0.74219,
+        0.24219
+      ]
+    },
+    {
+      "index": 54,
+      "id": "emit_scrap_circuit",
+      "name": "电路零件微绿",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 6,
+      "hex": "#30C48D",
+      "metallic": 0.25,
+      "smoothness": 0.78,
+      "emissive": true,
+      "emissionIntensity": 1.5,
+      "uvCenter": [
+        0.8125,
+        0.1875
+      ],
+      "uvBounds": [
+        0.75781,
+        0.13281,
+        0.86719,
+        0.24219
+      ]
+    },
+    {
+      "index": 55,
+      "id": "emit_compressed_orb",
+      "name": "黑洞压缩球紫青",
+      "category": "Emissive_Fx",
+      "row": 6,
+      "col": 7,
+      "hex": "#7C6BFF",
+      "metallic": 0.4,
+      "smoothness": 0.92,
+      "emissive": true,
+      "emissionIntensity": 2.6,
+      "uvCenter": [
+        0.9375,
+        0.1875
+      ],
+      "uvBounds": [
+        0.88281,
+        0.13281,
+        0.99219,
+        0.24219
+      ]
+    },
+    {
+      "index": 56,
+      "id": "glass_cockpit_tint",
+      "name": "驾驶舱暗蓝玻璃",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 0,
+      "hex": "#1B364D",
+      "metallic": 0.2,
+      "smoothness": 0.92,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.0625,
+        0.0625
+      ],
+      "uvBounds": [
+        0.00781,
+        0.00781,
+        0.11719,
+        0.11719
+      ]
+    },
+    {
+      "index": 57,
+      "id": "trim_white_decal",
+      "name": "工业标号冷白",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 1,
+      "hex": "#D6E2F0",
+      "metallic": 0.05,
+      "smoothness": 0.4,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.1875,
+        0.0625
+      ],
+      "uvBounds": [
+        0.13281,
+        0.00781,
+        0.24219,
+        0.11719
+      ]
+    },
+    {
+      "index": 58,
+      "id": "trim_mid_silver",
+      "name": "中灰金属边",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 2,
+      "hex": "#64748B",
+      "metallic": 0.75,
+      "smoothness": 0.58,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.3125,
+        0.0625
+      ],
+      "uvBounds": [
+        0.25781,
+        0.00781,
+        0.36719,
+        0.11719
+      ]
+    },
+    {
+      "index": 59,
+      "id": "trim_dark_bolt",
+      "name": "深色螺栓铁",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 3,
+      "hex": "#262E3B",
+      "metallic": 0.85,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.4375,
+        0.0625
+      ],
+      "uvBounds": [
+        0.38281,
+        0.00781,
+        0.49219,
+        0.11719
+      ]
+    },
+    {
+      "index": 60,
+      "id": "cable_t1_blue",
+      "name": "引导电缆蓝",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 4,
+      "hex": "#2B6CB0",
+      "metallic": 0.1,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.5625,
+        0.0625
+      ],
+      "uvBounds": [
+        0.50781,
+        0.00781,
+        0.61719,
+        0.11719
+      ]
+    },
+    {
+      "index": 61,
+      "id": "cable_t3_amber",
+      "name": "引导电缆橙",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 5,
+      "hex": "#C05621",
+      "metallic": 0.1,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.6875,
+        0.0625
+      ],
+      "uvBounds": [
+        0.63281,
+        0.00781,
+        0.74219,
+        0.11719
+      ]
+    },
+    {
+      "index": 62,
+      "id": "cable_t5_violet",
+      "name": "引导电缆紫",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 6,
+      "hex": "#6B46C1",
+      "metallic": 0.1,
+      "smoothness": 0.45,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.8125,
+        0.0625
+      ],
+      "uvBounds": [
+        0.75781,
+        0.00781,
+        0.86719,
+        0.11719
+      ]
+    },
+    {
+      "index": 63,
+      "id": "reserved_black",
+      "name": "纯黑遮罩/预留",
+      "category": "Neutral_Trim",
+      "row": 7,
+      "col": 7,
+      "hex": "#080B12",
+      "metallic": 0,
+      "smoothness": 0.1,
+      "emissive": false,
+      "emissionIntensity": 0,
+      "uvCenter": [
+        0.9375,
+        0.0625
+      ],
+      "uvBounds": [
+        0.88281,
+        0.00781,
+        0.99219,
+        0.11719
+      ]
+    }
+  ]
+}
