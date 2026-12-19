@@ -2,12 +2,12 @@ Shader "ScrapBreaker/ColdNight"
 {
     Properties
     {
-        _ZenithColor ("Zenith Color", Color) = (0.025, 0.042, 0.075, 1)
-        _MidSkyColor ("Mid Sky Color", Color) = (0.065, 0.098, 0.155, 1)
-        _HorizonColor ("Horizon Haze", Color) = (0.145, 0.165, 0.195, 1)
-        _IndustrialGlow ("Industrial Horizon Warmth", Color) = (0.24, 0.17, 0.12, 1)
+        _ZenithColor ("Zenith Color", Color) = (0.018, 0.034, 0.064, 1)
+        _MidSkyColor ("Mid Sky Color", Color) = (0.055, 0.088, 0.145, 1)
+        _HorizonColor ("Horizon Haze", Color) = (0.135, 0.158, 0.192, 1)
+        _IndustrialGlow ("Industrial Horizon Warmth", Color) = (0.28, 0.18, 0.11, 1)
         _MoonDir ("Moon Direction", Vector) = (-0.42, 0.67, 0.61, 0)
-        _MoonColor ("Moon Color", Color) = (0.85, 0.91, 1.0, 1)
+        _MoonColor ("Moon Color", Color) = (0.86, 0.92, 1.0, 1)
     }
     SubShader
     {
@@ -47,6 +47,14 @@ Shader "ScrapBreaker/ColdNight"
                 return frac(p.x * p.y);
             }
 
+            float Hash11(float p)
+            {
+                p = frac(p * 0.1031);
+                p *= p + 33.33;
+                p *= p + p;
+                return frac(p);
+            }
+
             float Noise2D(float2 p)
             {
                 float2 i = floor(p);
@@ -63,12 +71,10 @@ Shader "ScrapBreaker/ColdNight"
             {
                 float v = 0.0;
                 float a = 0.5;
-                for (int i = 0; i < 4; i++)
-                {
-                    v += a * Noise2D(p);
-                    p = p * 2.07 + float2(13.7, 7.3);
-                    a *= 0.5;
-                }
+                v += a * Noise2D(p); p = p * 2.04 + float2(13.7, 7.3); a *= 0.5;
+                v += a * Noise2D(p); p = p * 2.08 + float2(29.1, 17.5); a *= 0.5;
+                v += a * Noise2D(p); p = p * 2.03 + float2(5.9, 41.2); a *= 0.5;
+                v += a * Noise2D(p);
                 return v;
             }
 
@@ -86,42 +92,75 @@ Shader "ScrapBreaker/ColdNight"
                 float y = d.y;
                 float up = saturate(y);
 
-                // Multi-band twilight industrial sky gradient
-                float3 sky = lerp(_HorizonColor.rgb, _MidSkyColor.rgb, pow(up, 0.42));
-                sky = lerp(sky, _ZenithColor.rgb, pow(up, 1.35));
+                // Multi-band cold industrial night gradient
+                float3 sky = lerp(_HorizonColor.rgb, _MidSkyColor.rgb, pow(up, 0.40));
+                sky = lerp(sky, _ZenithColor.rgb, pow(up, 1.32));
 
-                // Subtle distant industrial sodium haze along the low horizon band
-                float horizonBand = exp(-abs(y) * 9.5);
-                float cityAzimuth = 0.45 + 0.55 * saturate(sin(atan2(d.x, d.z) * 2.0 + 0.6));
-                sky += _IndustrialGlow.rgb * horizonBand * cityAzimuth * 0.42;
+                // Azimuthal warm industrial horizon light pollution (smelters & distant docks)
+                float az = atan2(d.x, d.z);
+                float horizonBand = exp(-abs(y) * 9.0);
+                float cityAzimuth = 0.38 + 0.62 * saturate(sin(az * 2.0 + 0.65) * 0.65 + cos(az * 3.0 - 1.1) * 0.35 + 0.35);
+                sky += _IndustrialGlow.rgb * horizonBand * cityAzimuth * 0.50;
 
                 // Below horizon ground bounce darkening
                 if (y < 0.0)
                 {
-                    sky = lerp(sky, _ZenithColor.rgb * 0.55, saturate(-y * 4.5));
+                    sky = lerp(sky, _ZenithColor.rgb * 0.45, saturate(-y * 4.5));
                 }
 
-                // Moon disc + soft atmospheric Mie scattering halo
+                // Moon disc + dual-lobe Mie atmospheric scattering halo
                 float3 moonDir = normalize(_MoonDir.xyz);
                 float moonDot = saturate(dot(d, moonDir));
-                float moonHalo = pow(moonDot, 12.0) * 0.14 + pow(moonDot, 96.0) * 0.28;
-                float moonDisc = smoothstep(0.9986, 0.9994, moonDot) * 1.4;
-                sky += _MoonColor.rgb * (moonHalo + moonDisc) * smoothstep(-0.05, 0.08, y);
+                float moonHalo = pow(moonDot, 8.0) * 0.11 + pow(moonDot, 48.0) * 0.22 + pow(moonDot, 220.0) * 0.35;
+                float moonDisc = smoothstep(0.9987, 0.99945, moonDot) * 1.65;
+                sky += _MoonColor.rgb * (moonHalo + moonDisc) * smoothstep(-0.04, 0.08, y);
 
-                // Layered moonlit industrial cloud deck (upper hemisphere only)
-                if (y > 0.02)
+                // Slowly drifting 2-layer moonlit industrial cloud deck
+                if (y > 0.015)
                 {
-                    float2 cloudUV = d.xz / (y + 0.16) * 0.55;
+                    float t = _Time.y;
+                    float2 cloudUV = d.xz / (y + 0.17) * 0.52 + float2(t * 0.0042, t * 0.0016);
                     float n = FbmClouds(cloudUV);
-                    float cloudMask = smoothstep(0.46, 0.78, n) * smoothstep(0.02, 0.22, y) * (1.0 - smoothstep(0.65, 0.98, y) * 0.35);
-                    float3 cloudLit = lerp(_MidSkyColor.rgb * 0.65, _MoonColor.rgb * 0.32, pow(moonDot, 3.0) * 0.65 + 0.25);
-                    sky = lerp(sky, cloudLit, cloudMask * 0.55);
+                    float detail = Noise2D(cloudUV * 3.4 - float2(t * 0.006, 0.0));
+                    float cloudDensity = saturate((n * 0.80 + detail * 0.20 - 0.44) * 2.6);
+                    float horizonFade = smoothstep(0.015, 0.22, y) * (1.0 - smoothstep(0.68, 0.99, y) * 0.35);
+                    float cloudMask = cloudDensity * horizonFade;
 
-                    // Crisp faint stars peeking through clear zenith patches
-                    float2 starGrid = floor(d.xz / (y + 0.35) * 160.0);
-                    float s = Hash21(starGrid);
-                    float star = step(0.9965, s) * (1.0 - cloudMask) * smoothstep(0.18, 0.55, y);
-                    sky += _MoonColor.rgb * star * 0.38;
+                    // Silver lining near moon, warm under-lit haze near horizon, dark cloud bellies overhead
+                    float silver = pow(moonDot, 4.0) * 0.72 + pow(moonDot, 24.0) * 0.55;
+                    float3 cloudDark = _ZenithColor.rgb * 0.85 + _IndustrialGlow.rgb * exp(-y * 5.0) * 0.24;
+                    float3 cloudLit = _MoonColor.rgb * (0.28 + silver * 0.45);
+                    float3 cloudCol = lerp(cloudDark, cloudLit, saturate(silver * 0.75 + (1.0 - cloudDensity) * 0.38));
+                    sky = lerp(sky, cloudCol, cloudMask * 0.66);
+
+                    // Crisp faint stars peeking through clear zenith patches with gentle atmospheric twinkle
+                    float2 starPos = d.xz / (y + 0.35) * 175.0;
+                    float2 starCell = floor(starPos);
+                    float s = Hash21(starCell);
+                    if (s > 0.9958)
+                    {
+                        float2 local = frac(starPos) - 0.5;
+                        float dotStar = 1.0 - smoothstep(0.05, 0.35, length(local));
+                        float twinkle = 0.72 + 0.28 * sin(t * (1.8 + frac(s * 97.0) * 3.2) + s * 628.0);
+                        float starMask = dotStar * twinkle * (1.0 - cloudMask * 0.92) * smoothstep(0.16, 0.52, y);
+                        sky += _MoonColor.rgb * starMask * 0.52;
+                    }
+                }
+
+                // Distant industrial skyline silhouette band (factory roofs, gantry frames & smokestacks along horizon)
+                if (y > -0.02 && y < 0.095)
+                {
+                    float u = (az + 3.14159265) * 9.5;
+                    float cell = floor(u);
+                    float f = frac(u);
+                    float hBlock = 0.014 + Hash11(cell * 1.37) * 0.032;
+                    // Occasional tall smokestack / crane mast silhouette
+                    float hasTower = step(0.76, Hash11(cell * 5.13 + 3.1));
+                    float towerMask = hasTower * step(0.42, f) * step(f, 0.56);
+                    float skylineH = max(hBlock * step(0.10, f) * step(f, 0.92), towerMask * (0.042 + Hash11(cell * 9.2) * 0.036));
+                    float sil = 1.0 - smoothstep(skylineH - 0.0025, skylineH + 0.0025, y);
+                    float3 silColor = lerp(_ZenithColor.rgb * 0.55, _HorizonColor.rgb * 0.42, saturate(y * 10.0));
+                    sky = lerp(sky, silColor, sil * 0.72);
                 }
 
                 return half4(sky, 1.0);

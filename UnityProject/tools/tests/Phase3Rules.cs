@@ -28,6 +28,7 @@ static class Phase3Rules
             Titan();
             Scatter();
             World();
+            DenseWorld();
             Perks();
             SaveAndRecovery();
             Console.WriteLine("ALL PHASE 3 RULE CHECKS PASSED (" + checks + " assertions).");
@@ -384,6 +385,140 @@ static class Phase3Rules
             Check((int)zone == i && labels.Add(WorldChunkGrid.GetZoneLabel(zone)), "world landmark " + i);
         }
         Check(WorldChunkGrid.GetZoneAt(new Vec3(54, 0, 50)) == WorldZone.T5_EnergyPit, "T5 rim staging transformers belong to T5");
+    }
+
+    static void DenseWorld()
+    {
+        var template = Fresh();
+        var run = Fresh();
+        var random = new Random(9839);
+        while (template.parts.Count < 9839)
+        {
+            int i = template.parts.Count;
+            var p = Part(i + 1000, random.Next(1, 9));
+            p.position = new Vec3((float)random.NextDouble()*260-130, random.Next(-8, 12),
+                                  (float)random.NextDouble()*260-130);
+            if (i <= 47) p.position = new Vec3(-130 + (i-15)*8.125f, 0, -65);
+            p.chunkIndex = WorldChunkGrid.GetChunkIndex(p.position);
+            p.zoneId = 1 + i%6;
+            p.displayName = "堆叠·废料 " + i;
+            p.pickupKind = i%3;
+            p.isWood = i%2 == 0;
+            p.isLocked = i%17 == 0;
+            template.parts.Add(p);
+            run.parts.Add(Phase3SaveSnapshot.FreshPart(p));
+        }
+        Check(run.Validate(template.parts), "9839-part validation");
+        var source = run.parts[27];
+        source.hp = 37;
+        source.meltStacks = 5;
+        source.resonantMarked = true;
+        source.paidMask = 3;
+        source.status.ApplyCryo();
+        source.status.ApplyAcid(Phase3Catalog.AcidGadgetSourceLevel);
+        var copy = Phase3SaveSnapshot.FreshPart(source);
+        Check(copy != source && copy.status != source.status && copy.hp == copy.maxHp &&
+              copy.paidMask == 0 && copy.meltStacks == 0 && !copy.resonantMarked &&
+              !copy.status.HasCryo && !copy.status.HasAcid && source.status.HasAcid &&
+              copy.displayName == source.displayName, "fresh part owns independent defaults and name");
+        run.parts[27] = copy;
+        for (int i = 0; i < 13; i++) run.parts[i] = Phase3SaveSnapshot.FreshPart(template.parts[i]);
+        run.titan.Bind(run.parts);
+        Check(run.Validate(template.parts), "field copy round trip incl. 13 titan records");
+        run.parts[9838].unitPrice++;
+        Check(!run.Validate(template.parts), "late price edit rejected with warm validation cache");
+        run.parts[9838].unitPrice--;
+        run.parts[9838].hp = 0;
+        run.parts[9838].paidMask = 15;
+        Check(!run.Validate(template.parts), "paid tail cannot disappear");
+        run.parts[9838] = Phase3SaveSnapshot.FreshPart(template.parts[9838]);
+        run.titan.group3Ids[2] = run.parts[9838].id;
+        Check(!run.Validate(template.parts), "ordinary id cannot replace indexed titan");
+        run.titan.group3Ids[2] = template.titan.group3Ids[2];
+        run.titan.corePartId = run.parts[6].id;
+        Check(!run.Validate(template.parts), "stale core reference rejected");
+        run.titan.corePartId = template.titan.corePartId;
+        Check(run.Validate(template.parts) && run.Validate(template.parts), "no stale ids after failed validation");
+
+        var grid = new Phase3PartGrid(run.parts.Count);
+        grid.Build(run.parts);
+        Check(Phase3PartGrid.CellSize == 8.125f && grid.cellHead.Length == 1024 &&
+              Phase3PartGrid.Coord(-131) == 0 && Phase3PartGrid.Coord(130) == 31 &&
+              Phase3PartGrid.Coord(0) == 16, "32-square grid boundaries");
+        int[] linked = new int[run.parts.Count];
+        foreach (int first in grid.cellHead)
+            for (int i = first; i >= 0; i = grid.partNext[i]) linked[i]++;
+        Check(Array.TrueForAll(linked, n => n == 1), "every authored index linked once");
+        float[] radii = { 2.4f, 4.5f, 5, 7.5f, 10.5f, 16.5f, 45, 0, 48 };
+        for (int k = 0; k < 90; k++)
+        {
+            var center = k < 33 ? run.parts[15+k].position :
+                new Vec3(random.Next(-142,143), random.Next(-9,10), random.Next(-142,143));
+            float radius = radii[k%radii.Length], r2 = radius*radius;
+            int count = grid.Query(center,radius,true);
+            int j = 0;
+            bool equal = true;
+            for (int i = 0; i < run.parts.Count; i++)
+            {
+                while (j < count && grid.matches[j] < i) j++;
+                if (j < count && grid.matches[j] == i) continue;
+                var v = run.parts[i].position;
+                float dx = v.x-center.x, dz = v.z-center.z;
+                // XZ is a superset of the exact 3D, cone, scan and vertical support predicates.
+                if (dx*dx+dz*dz <= r2) equal = false;
+            }
+            for (int i = 1; i < count; i++) equal &= grid.matches[i-1] < grid.matches[i];
+            Check(equal, "no grid misses or reordered ties " + k);
+        }
+        run.parts[9838].position = new Vec3(-130, 5, 130);
+        grid.Build(run.parts);
+        run.parts[9838].position.y -= 4;
+        int nFound = grid.Query(new Vec3(-130, 1, 130), 0);
+        Check(Array.IndexOf(grid.matches, 9838, 0, nFound) >= 0, "rebuild after new run and vertical settling");
+
+        var active = new Phase3StatusList(run.parts.Count);
+        run.parts[25].status.ApplyAcid(Phase3Catalog.AcidGadgetSourceLevel);
+        run.parts[26].status.ApplyCryo();
+        run.parts[27].status.ApplyCryo();
+        for (int i = 0; i < run.parts.Count; i++) active.Track(i,run.parts[i]);
+        active.Track(25,run.parts[25]);
+        Check(active.Count == 3, "restore active effects once despite refresh");
+        run.parts[26].status.Clear();
+        active.Track(26,run.parts[26]);
+        Check(active.Count == 2 && active.activeStatusParts[1] == 27, "swap last into expired middle slot");
+        run.parts[27].hp = 0;
+        active.Track(27,run.parts[27]);
+        active.Remove(27);
+        Check(active.Count == 1 && active.activeStatusParts[0] == 25, "damaged part removed once");
+        run.parts[25].status.Tick(6);
+        active.Track(25,run.parts[25]);
+        Check(active.Count == 0, "no idle status work");
+        run.parts[25].status.ApplyCryo();
+        active.Track(25,run.parts[25]);
+        Check(active.Count == 1 && active.activeStatusParts[0] == 25, "reactivate after expiry");
+
+        long[] bins = new long[8];
+        for (int i = 15; i < run.parts.Count; i++)
+            run.parts[i].paidMask = (1 << (i%5))-1;
+        for (int level = 1; level <= 8; level++)
+        {
+            run.economy.highestToolLevel = level;
+            foreach (long wallet in new long[] {0, 1100, 1250000, 3100000, 5000000})
+            {
+                run.economy.wallet = wallet;
+                long liquid = wallet+1800, expected = wallet;
+                for (int l = level; l < 8; l++)
+                {
+                    foreach (var p in run.parts)
+                        if (p.zoneId <= 5 && !p.isLocked && p.requiredToolLevel <= l &&
+                            (level == l || p.requiredToolLevel == l))
+                            liquid += (long)(p.pieces-Phase2PartState.PaidPieces(p.paidMask,p.pieces))*p.unitPrice;
+                    liquid -= Phase3Catalog.Tools[l].price;
+                    expected = Math.Min(expected, liquid);
+                }
+                Check(run.OptionalBudget(wallet+1800,bins) == Math.Max(0,expected), "single pass reservation at " + level);
+            }
+        }
     }
 
     static void Perks()

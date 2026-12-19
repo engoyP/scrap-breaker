@@ -1,6 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
+using System.Threading;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using ScrapBreaker.Phase2;
 using UnityEngine;
 using UnityEngine.UI;
@@ -131,15 +135,14 @@ namespace ScrapBreaker.Phase3
             if (ready) fresh.runSeed = initialSeed;
             else if (state != null) fresh.runSeed = state.runSeed;
             fresh.perks.seed = fresh.runSeed;
+            fresh.parts.Capacity = authoredTemplate.Count;
+            var armor = new List<Phase3PartState>(13);
             int[] counts = new int[4];
             foreach (var source in authoredTemplate)
             {
-                var p = JsonUtility.FromJson<Phase3PartState>(JsonUtility.ToJson(source));
-                p.hp = p.maxHp;
-                p.paidMask = p.meltStacks = 0;
-                p.resonantMarked = false;
-                p.status = new ElementalStatusState();
+                var p = Phase3SaveSnapshot.FreshPart(source);
                 fresh.parts.Add(p);
+                if (p.isTitanCore || p.isTitanPart) armor.Add(p);
                 if (p.isTitanCore) fresh.titan.corePartId = p.id;
                 else if (p.isTitanPart)
                 {
@@ -158,7 +161,7 @@ namespace ScrapBreaker.Phase3
                     cargo = new BatchInventory(spec.cargoCapacities[0])
                 });
             }
-            fresh.titan.Bind(fresh.parts);
+            fresh.titan.Bind(armor);
             return fresh;
         }
 
@@ -213,52 +216,213 @@ namespace ScrapBreaker.Phase3
             return s;
         }
 
+        Vec3 markedPosition;
+        float markedHeading;
+        void MarkMovement(Vec3 pos, float heading)
+        {
+            if (Vec3.SqrDistance(pos,markedPosition) < 4 && Mathf.Abs(Mathf.DeltaAngle(heading,markedHeading)) < 12) return;
+            markedPosition = pos;
+            markedHeading = heading;
+            Changed();
+        }
+
         void Changed(bool important = false)
         {
             if (readOnly) return;
-            if (!dirty) due = Time.unscaledTime + 20;
+            if (!dirty) due = Time.unscaledTime + 45;
             dirty = true;
             urgent |= important;
+        }
+
+        // Keep the v3 JSON format. Cache small blocks of the parts array, never a mutable
+        // snapshot. Validate checks authored fields; compare all remaining fields exactly.
+        const int PageSize = 32;
+        [Serializable] sealed class PartPage { public List<Phase3PartState> parts = new List<Phase3PartState>(PageSize); }
+        struct PartStamp
+        {
+            public Vec3 pos;
+            public float hp, ice, acid, tick;
+            public int mask, melt, caster;
+            public bool locked, marked;
+            public string name;
+            public bool Matches(Phase3PartState p)
+            {
+                return hp == p.hp && pos.x == p.position.x && pos.y == p.position.y && pos.z == p.position.z &&
+                    mask == p.paidMask && melt == p.meltStacks && locked == p.isLocked && marked == p.resonantMarked &&
+                    ice == p.status.cryoRemaining && acid == p.status.acidRemaining && tick == p.status.acidNextTickDelay &&
+                    caster == p.status.acidCasterLevel && name == p.displayName;
+            }
+            public void Capture(Phase3PartState p)
+            {
+                pos = p.position; hp = p.hp; mask = p.paidMask; melt = p.meltStacks; name = p.displayName;
+                locked = p.isLocked; marked = p.resonantMarked; ice = p.status.cryoRemaining;
+                acid = p.status.acidRemaining; tick = p.status.acidNextTickDelay; caster = p.status.acidCasterLevel;
+            }
+        }
+        readonly PartPage page = new PartPage();
+        readonly List<Phase3PartState> emptyParts = new List<Phase3PartState>();
+        readonly StringBuilder json = new StringBuilder();
+        PartStamp[] stamps;
+        string[] pages;
+
+        void CacheParts(List<Phase3PartState> parts)
+        {
+            if (stamps == null || stamps.Length != parts.Count)
+            {
+                stamps = new PartStamp[parts.Count];
+                pages = new string[(parts.Count+PageSize-1)/PageSize];
+                json.EnsureCapacity(512 * parts.Count + 4096);
+            }
+            for (int n = 0; n < pages.Length; n++)
+            {
+                int begin = n * PageSize, end = Math.Min(begin + PageSize,parts.Count);
+                int i = begin;
+                if (pages[n] != null)
+                    while (i < end && stamps[i].Matches(parts[i])) i++;
+                if (i == end) continue;
+                page.parts.Clear();
+                for (i = begin; i < end; i++) page.parts.Add(parts[i]);
+                string block = JsonUtility.ToJson(page);
+                if (!block.StartsWith("{\"parts\":[",StringComparison.Ordinal) || !block.EndsWith("]}",StringComparison.Ordinal))
+                    throw new InvalidDataException("无法编码部件列表");
+                pages[n] = block;
+                for (i = begin; i < end; i++) stamps[i].Capture(parts[i]);
+            }
+            page.parts.Clear();
         }
 
         string SerializeWorld(Phase3SaveSnapshot snapshot, Timers timers)
         {
             if (!ValidateSnapshot(snapshot) || !timers.Valid() || !timers.MatchesPerks(snapshot.perks))
                 throw new InvalidDataException("快照未通过守恒检查");
-            string world = JsonUtility.ToJson(snapshot);
-            return world.Substring(0,world.Length-1) + "," + JsonUtility.ToJson(timers).Substring(1);
+            var parts = snapshot.parts;
+            CacheParts(parts);
+            string header;
+            // Only the main thread touches the live list. Restore it even on serializer failure.
+            try { snapshot.parts = emptyParts; header = JsonUtility.ToJson(snapshot); }
+            finally { snapshot.parts = parts; }
+            const string marker = "\"parts\":[]";
+            int at = header.IndexOf(marker,StringComparison.Ordinal);
+            if (at < 0) throw new InvalidDataException("无法编码存档");
+            at += marker.Length-1;
+            json.Clear().Append(header,0,at);
+            int prefix = "{\"parts\":[".Length;
+            for (int n = 0; n < pages.Length; n++)
+            {
+                if (n > 0) json.Append(',');
+                json.Append(pages[n],prefix,pages[n].Length-prefix-2);
+            }
+            string tail = JsonUtility.ToJson(timers);
+            return json.Append(header,at,header.Length-at-1).Append(',').Append(tail,1,tail.Length-1).ToString();
         }
 
+        // Single writer, one immutable payload in flight. New changes coalesce in dirty,
+        // never in an unbounded queue. No Unity APIs or live state on the worker.
+        readonly object writeGate = new object();
+        Thread writer;
+        string pendingJson;
+        Exception writeError;
+        volatile bool writing;
+        bool stopWriter, quitSaved;
+
+        void WriteLoop()
+        {
+            for (;;)
+            {
+                string payload;
+                lock (writeGate)
+                {
+                    while (!writing && !stopWriter) Monitor.Wait(writeGate);
+                    if (!writing) return;
+                    payload = pendingJson;
+                    pendingJson = null;
+                }
+                Exception error = null;
+                try { disk.WriteAtomic(payload); }
+                catch (Exception ex) { error = ex; }
+                payload = null;
+                lock (writeGate)
+                {
+                    writeError = error;
+                    writing = false;
+                    Monitor.PulseAll(writeGate);
+                }
+            }
+        }
+
+        void SaveFailed(Exception ex)
+        {
+            dirty = urgent = true;
+            retry = Time.unscaledTime + 5;
+            Banner("保存失败，已保留上一份进度");
+            Debug.LogException(ex);
+        }
+        void FinishWrite(bool wait)
+        {
+            if (writing && !wait) return;
+            if (wait)
+                lock (writeGate)
+                    while (writing) Monitor.Wait(writeGate);
+            if (writeError != null)
+            {
+                SaveFailed(writeError);
+                writeError = null;
+            }
+        }
         bool Flush(bool feedback = false)
         {
-            // Browsing the title alone must never create a save or rotate a usable backup.
-            if (!ready || titleOpen || readOnly || (!dirty && !feedback)) return true;
+            if (feedback) return FlushSync(true);
+            if (!ready || titleOpen || readOnly || !dirty || writing) return false;
+            FinishWrite(false);
+            if (Time.unscaledTime < retry) return false;
+            try
+            {
+                string payload = SerializeWorld(state,clock);
+                if (writer == null)
+                {
+                    writer = new Thread(WriteLoop) { IsBackground = true, Name = "Phase 3 save" };
+                    writer.Start();
+                }
+                lock (writeGate)
+                {
+                    pendingJson = payload;
+                    writing = true;
+                    Monitor.PulseAll(writeGate);
+                }
+                dirty = urgent = false;
+                retry = 0;
+                return true;
+            }
+            catch (Exception ex) { SaveFailed(ex); return false; }
+        }
+
+        bool FlushSync(bool feedback = false)
+        {
+            FinishWrite(true);
+            // Title browsing never creates a phantom save or rotates a recovered backup.
+            if (!ready || titleOpen || readOnly) return true;
             try
             {
                 disk.WriteAtomic(SerializeWorld(state,clock));
                 hasExistingSave = true;
-                dirty = urgent = false;
+                dirty = urgent = manual = false;
                 retry = 0;
                 if (feedback) Banner("世界进度已保存");
                 return true;
             }
-            catch (Exception ex)
-            {
-                dirty = true;
-                retry = Time.unscaledTime + 5;
-                Banner("保存失败，已保留上一份进度");
-                Debug.LogException(ex);
-                return false;
-            }
+            catch (Exception ex) { SaveFailed(ex); return false; }
         }
+
         void LateUpdate()
         {
             if (!ready) return;
-            if (manual || (dirty && Time.unscaledTime >= retry && (urgent || Time.unscaledTime >= due))) Flush(manual);
+            FinishWrite(false);
+            if (manual) FlushSync(true);
+            else if (dirty && !writing && Time.unscaledTime >= retry && (urgent || Time.unscaledTime >= due)) Flush(false);
             manual = false;
         }
-        void OnApplicationPause(bool value) { if (value) Flush(); }
-        void OnApplicationQuit() => Flush();
+        void OnApplicationPause(bool value) { if (value && !quitSaved) FlushSync(); }
+        void OnApplicationQuit() { if (!quitSaved) FlushSync(); }
 
         void Start()
         {
@@ -312,8 +476,11 @@ namespace ScrapBreaker.Phase3
                 toolViews[i] = Instantiate(toolModelPrefabs[i],head,false);
                 Active(toolViews[i],false);
             }
+            InitStreaming();
+            InitQuality();
             InitEffects();
             InitUI();
+            if (!readOnly) CacheParts(state.parts);
             ready = true;
             ApplyWorld();
             OpenTitle();
@@ -323,16 +490,20 @@ namespace ScrapBreaker.Phase3
         void ApplyWorld()
         {
             cleared = 0;
-            state.titan.Bind(state.parts);
-            armorLeft = state.titan.TotalRemainingArmorParts;
+            grid.Build(state.parts);
+            titanParts.Clear();
             for (int i = 0; i < state.parts.Count; i++)
             {
                 var p = state.parts[i];
                 p.displayName = authoredTemplate[i].displayName;
                 partTransforms[i].position = U(p.position);
-                Active(partTransforms[i].gameObject,p.hp > 0);
+                if (p.isTitanCore || p.isTitanPart) titanParts.Add(p);
+                statusList.Track(i,p);
                 if (p.hp <= 0) cleared++;
             }
+            // Titan12System searches its bound list on each damage batch.
+            state.titan.Bind(titanParts);
+            armorLeft = state.titan.TotalRemainingArmorParts;
             for (int i = 0; i < 3; i++)
             {
                 var car = state.vehicles[i];
@@ -344,7 +515,7 @@ namespace ScrapBreaker.Phase3
                 Active(root.gameObject,car.owned);
             }
             Vector3 start = U(state.playerPos);
-            UpdateChunks(state.playerPos);
+            UpdateChunks(state.playerPos,true);
             Physics.SyncTransforms();
             if (!Inside(state.playerPos) || !SafeFoot(start,out start))
             {
@@ -355,7 +526,9 @@ namespace ScrapBreaker.Phase3
             }
             player.Place(start,0);
             state.playerPos = V(start);
-            UpdateChunks(state.playerPos);
+            markedPosition = state.playerPos;
+            markedHeading = 0;
+            if (streamFocus.x != start.x || streamFocus.z != start.z) UpdateChunks(state.playerPos,true);
             allowHubSale = !AtHub;
             SyncViews();
         }
@@ -433,6 +606,7 @@ namespace ScrapBreaker.Phase3
 
         void StartNewGame()
         {
+            if (!FlushSync()) return;
             if (hasExistingSave && !confirmNew)
             {
                 confirmNew = true;
@@ -463,7 +637,7 @@ namespace ScrapBreaker.Phase3
             hits.Clear();
             results.Clear();
             singleDrone.Clear();
-            speed = look = pitch = recoil = charge = elapsed = hover = nextRam = retry = 0;
+            stepPhase = gait = speed = look = pitch = recoil = charge = elapsed = hover = nextRam = retry = 0;
             nextSound = nextHum = nextPip = nextPickupText = nextWeakText = nextComboSound = 0;
             fallingCount = scanCount = pickupCombo = pendingPickup = streak = popupCursor = 0;
             scanEnd = pickupComboUntil = comboTime = comboGroup.alpha = 0;
@@ -486,7 +660,7 @@ namespace ScrapBreaker.Phase3
             playFov = eye.fieldOfView;
             head.SetPositionAndRotation(new Vector3(-12,13,-73),Quaternion.Euler(11,34,0));
             eye.fieldOfView = 58;
-            UpdateChunks(V(head.position + head.forward*35));
+            UpdateChunks(V(head.position + head.forward*35),true);
             feedback.text = "";
             titleStatus.text = readOnly ? "只读试玩 · 主档与备份均已保留，本次进度不会保存" :
                 disk.RecoveredFromBackup ? "已从备份恢复进度" : "";
@@ -508,7 +682,7 @@ namespace ScrapBreaker.Phase3
             if (newRun) ApplyWorld();
             else head.SetLocalPositionAndRotation(playCameraPosition,playCameraRotation);
             eye.fieldOfView = playFov;
-            UpdateChunks(state.playerPos);
+            if (!newRun) UpdateChunks(state.playerPos,true);
             if (driving < 0) Equip(state.equippedToolIndex);
             if (!readOnly && disk.RecoveredFromBackup) Changed(true);
             guideUntil = Money.soldRawCount == 0 && cleared == 0 ? elapsed + 16 : 0;
@@ -523,24 +697,239 @@ namespace ScrapBreaker.Phase3
             return false;
         }
 
-        void UpdateChunks(Vec3 focus)
+        const byte Visible = 1, Solid = 2, Cast = 4;
+        const int StreamBudget = 48;
+        const float CollisionRadius = 48;
+        Phase3PartGrid grid;
+        Phase3StatusList statusList;
+        readonly List<Phase3PartState> titanParts = new List<Phase3PartState>(13);
+        readonly List<MeshRenderer> casters = new List<MeshRenderer>();
+        readonly List<MeshRenderer> renderScratch = new List<MeshRenderer>();
+        Collider[] partCollider;
+        int[] casterStart;
+        byte[] shown;
+        Vec3 streamFocus, ahead;
+        const float LeadRadius = CollisionRadius+4;
+        bool prefetch, checkAhead;
+        int visibleCount, shadowCount, budgetFrame = -1, budgetLeft;
+        float viewRadius, castRadius;
+
+        sealed class StreamQueue
         {
-            int mask = WorldChunkGrid.ComputeActiveChunkMask(focus);
-            if (mask != activeMask)
+            readonly int[] items;
+            readonly bool[] queued;
+            int head, tail, count;
+            public StreamQueue(int size) { items = new int[size]; queued = new bool[size]; }
+            public void Add(int i)
             {
-                int changed = activeMask < 0 ? 65535 : mask ^ activeMask;
+                if (queued[i]) return;
+                queued[i] = true;
+                items[tail] = i;
+                tail = (tail+1)%items.Length;
+                count++;
+            }
+            public int Pop()
+            {
+                if (count == 0) return -1;
+                int i = items[head];
+                head = (head+1)%items.Length;
+                count--;
+                queued[i] = false;
+                return i;
+            }
+            public void Clear() { while (Pop() >= 0) {} }
+        }
+        StreamQueue closeChanges, nextChanges, farChanges;
+
+        void InitStreaming()
+        {
+            int count = partTransforms.Length;
+            grid = new Phase3PartGrid(count);
+            statusList = new Phase3StatusList(count);
+            partCollider = new Collider[count];
+            casterStart = new int[count+1];
+            shown = new byte[count];
+            closeChanges = new StreamQueue(count);
+            nextChanges = new StreamQueue(count);
+            farChanges = new StreamQueue(count);
+            // A root SetActive recursively wakes every active child. Keep authored chunk
+            // membership in the mask, but switch ordinary objects independently at runtime.
+            var streamed = new GameObject("Streamed scrap").transform;
+            streamed.SetParent(transform,false);
+            for (int i = 0; i < count; i++)
+            {
+                var tr = partTransforms[i];
+                var p = authoredTemplate[i];
+                if (!p.isTitanPart && !p.isTitanCore) tr.SetParent(streamed,true);
+                partCollider[i] = tr.GetComponent<BoxCollider>();
+                casterStart[i] = casters.Count;
+                tr.GetComponentsInChildren(true,renderScratch);
+                foreach (var mesh in renderScratch)
+                    if (mesh.shadowCastingMode != ShadowCastingMode.Off) casters.Add(mesh);
+                if (partCollider[i] && partCollider[i].enabled) shown[i] |= Solid;
+                if (casterStart[i] != casters.Count) shown[i] |= Cast;
+                if (tr.gameObject.activeSelf) shown[i] |= Visible;
+                if ((shown[i] & Visible) != 0) visibleCount++;
+                if ((shown[i] & Cast) != 0) shadowCount++;
+            }
+            casterStart[count] = casters.Count;
+            renderScratch.Clear();
+        }
+
+        // The three rings use horizontal distance: a floor change cannot switch off
+        // support beneath a stack. The narrow phase for damage still uses 3D distance.
+        byte Desired(int i)
+        {
+            var p = state.parts[i];
+            if (p.hp <= 0) return 0;
+            // Titan children stay armed: their parent chunk switches all 13 together.
+            bool titan = p.isTitanCore || p.isTitanPart;
+            if (!titan && !WorldChunkGrid.IsChunkActive(activeMask,p.chunkIndex)) return 0;
+            float dx = p.position.x-streamFocus.x, dz = p.position.z-streamFocus.z;
+            float d = dx*dx + dz*dz;
+            if (!titan && d > viewRadius*viewRadius) return 0;
+            byte bits = Visible;
+            if (titan || d <= CollisionRadius*CollisionRadius) bits |= Solid;
+            else if (prefetch && d <= LeadRadius*LeadRadius)
+            {
+                float x = p.position.x-ahead.x, z = p.position.z-ahead.z;
+                if (x*x+z*z <= CollisionRadius*CollisionRadius) bits |= Solid;
+            }
+            if (d <= castRadius*castRadius && casterStart[i] < casterStart[i+1]) bits |= Cast;
+            return bits;
+        }
+
+        void SetPart(int i, byte bits)
+        {
+            int diff = shown[i] ^ bits;
+            if (diff == 0) return;
+            if ((diff & Solid) != 0 && partCollider[i]) partCollider[i].enabled = (bits & Solid) != 0;
+            if ((diff & Cast) != 0)
+            {
+                bool on = (bits & Cast) != 0;
+                shadowCount += on ? 1 : -1;
+                for (int k = casterStart[i]; k < casterStart[i+1]; k++)
+                    casters[k].shadowCastingMode = on ? ShadowCastingMode.On : ShadowCastingMode.Off;
+            }
+            if ((diff & Visible) != 0)
+            {
+                bool on = (bits & Visible) != 0;
+                visibleCount += on ? 1 : -1;
+                Active(partTransforms[i].gameObject,on);
+            }
+            shown[i] = bits;
+        }
+
+        static bool Crosses(float near, float far, float radius)
+            => near <= radius*radius && far >= radius*radius;
+
+        void QueueChanges(Vec3 old, int changedMask)
+        {
+            // Test only cells cut by a swept ring, including sub-cell motion and
+            // diagonal travel. Chunk changes can also expose a strip beyond 65 m.
+            const int size = Phase3PartGrid.GridSize;
+            const float step = Phase3PartGrid.CellSize;
+            float halfX = step*.5f + Mathf.Abs(streamFocus.x-old.x)*.5f;
+            float halfZ = step*.5f + Mathf.Abs(streamFocus.z-old.z)*.5f;
+            float x0 = (streamFocus.x+old.x)*.5f + 130f-step*.5f;
+            float z0 = (streamFocus.z+old.z)*.5f + 130f-step*.5f;
+            for (int cell = 0; cell < grid.cellHead.Length; cell++)
+            {
+                int first = grid.cellHead[cell];
+                if (first < 0) continue;
+                float x = Mathf.Abs(cell%size*step-x0), z = Mathf.Abs(cell/size*step-z0);
+                float nx = Mathf.Max(0,x-halfX), nz = Mathf.Max(0,z-halfZ);
+                float near = nx*nx+nz*nz;
+                if (near > viewRadius*viewRadius) continue;
+                float far = (x+halfX)*(x+halfX)+(z+halfZ)*(z+halfZ);
+                if (!Crosses(near,far,castRadius) && !Crosses(near,far,CollisionRadius) &&
+                    !(checkAhead && near <= LeadRadius*LeadRadius && far >= CollisionRadius*CollisionRadius) &&
+                    !Crosses(near,far,viewRadius) && !(changedMask != 0 && far >= 64*64)) continue;
+                for (int i = first; i >= 0; i = grid.partNext[i])
+                {
+                    byte target = Desired(i);
+                    if (target == shown[i]) continue;
+                    if ((target & Solid) != 0 && (shown[i] & Solid) == 0)
+                    {
+                        Vec3 a = state.parts[i].position;
+                        float dx = a.x-streamFocus.x, dz = a.z-streamFocus.z;
+                        if (dx*dx+dz*dz <= CollisionRadius*CollisionRadius) closeChanges.Add(i);
+                        else nextChanges.Add(i);
+                    }
+                    else farChanges.Add(i);
+                }
+            }
+        }
+
+        int SwitchCost(int index, int diff)
+        {
+            return ((diff & Visible) != 0 ? 1 : 0) + ((diff & Solid) != 0 ? 1 : 0) +
+                ((diff & Cast) != 0 ? casterStart[index+1]-casterStart[index] : 0);
+        }
+
+        void UpdateChunks(Vec3 focus, bool immediate = false)
+        {
+            int frameBudget = driving >= 0 ? 84 : StreamBudget;
+            if (budgetFrame != Time.frameCount) { budgetFrame = Time.frameCount; budgetLeft = frameBudget; }
+            int mask = WorldChunkGrid.ComputeActiveChunkMask(focus);
+            int changed = activeMask < 0 ? 65535 : mask ^ activeMask;
+            if (changed != 0)
+            {
                 for (int i = 0; i < 16; i++)
                     if ((changed & (1 << i)) != 0)
+                    {
                         Active(chunkRoots[i].gameObject,WorldChunkGrid.IsChunkActive(mask,i));
+                        budgetLeft--;
+                    }
                 activeMask = mask;
             }
             zone = WorldChunkGrid.GetZoneAt(focus);
+            Vec3 old = streamFocus;
+            streamFocus = focus;
+            checkAhead = prefetch;
+            prefetch = false;
+            if (immediate || Mathf.Abs(old.x-focus.x) > 8 || Mathf.Abs(old.z-focus.z) > 8)
+            {
+                closeChanges.Clear();
+                nextChanges.Clear();
+                farChanges.Clear();
+                for (int i = 0; i < shown.Length; i++) SetPart(i,Desired(i));
+                budgetLeft = frameBudget;
+                return;
+            }
+            // During a fast boost, spend spare slots on next frame's leading edge only.
+            // Check the old edge once more when stopping, so no extra colliders remain.
+            float vx = focus.x-old.x, vz = focus.z-old.z;
+            prefetch = vx*vx+vz*vz > 1.25f*1.25f;
+            checkAhead |= prefetch;
+            ahead = new Vec3(focus.x+vx,focus.y,focus.z+vz);
+            if (checkAhead || changed != 0 || vx != 0 || vz != 0) QueueChanges(old,changed);
+            // Re-evaluate on dequeue: a reversal or destruction invalidates stale requests.
+            while (budgetLeft > 0)
+            {
+                int i = closeChanges.Pop();
+                if (i < 0) i = nextChanges.Pop();
+                if (i < 0) i = farChanges.Pop();
+                if (i < 0) break;
+                byte target = Desired(i);
+                int diff = target ^ shown[i];
+                if (diff == 0) continue;
+                int cost = SwitchCost(i,diff);
+                if (cost > budgetLeft && budgetLeft < frameBudget)
+                {
+                    if ((target & Solid) != 0) closeChanges.Add(i); else farChanges.Add(i);
+                    break;
+                }
+                SetPart(i,target);
+                budgetLeft -= cost;
+            }
         }
 
         void Update()
         {
             if (!ready) return;
             now = Time.unscaledTime;
+            MonitorFrames();
             TickHitStop();
             if (titleOpen)
             {
@@ -585,7 +974,7 @@ namespace ScrapBreaker.Phase3
             elapsed += dt;
             recalled = false;
             if (suppressFire && !Input.GetMouseButton(0) && !Input.GetMouseButton(1)) suppressFire = false;
-            if (clock.primary > 0 || clock.sprint > 0 || clock.relay > 0 || clock.heat > 0) Changed();
+            if ((clock.sprint > 0 && clock.sprint <= dt) || (clock.relay > 0 && clock.relay <= dt)) Changed();
             clock.primary = Mathf.Max(0,clock.primary-dt);
             clock.sprint = Mathf.Max(0,clock.sprint-dt);
             clock.relay = Mathf.Max(0,clock.relay-dt);
@@ -593,7 +982,7 @@ namespace ScrapBreaker.Phase3
             {
                 if (clock.secondary[i] <= 0) continue;
                 clock.secondary[i] = Mathf.Max(0,clock.secondary[i]-dt);
-                Changed();
+                if (clock.secondary[i] == 0) Changed();
             }
             if (driving < 0) Walk(); else Drive(dt);
             UpdateChunks(state.playerPos);
@@ -658,7 +1047,11 @@ namespace ScrapBreaker.Phase3
             player.Walk(Perks.MoveSpeedMultiplier * (clock.sprint > 0 ? 1.1f : 1));
             if (!Inside(V(player.Position))) { player.Place(spawn,0); Banner("已返回回收站安全点"); }
             Vec3 pos = V(player.Position);
-            if (Vec3.SqrDistance(pos,state.playerPos) > .00000001f) Changed();
+            float dx = pos.x-state.playerPos.x, dz = pos.z-state.playerPos.z;
+            float stride = Mathf.Min(Mathf.Sqrt(dx*dx+dz*dz),.75f);
+            stepPhase = Mathf.Repeat(stepPhase+stride*1.95f,Mathf.PI*2);
+            gait = Mathf.MoveTowards(gait,Mathf.Clamp01(stride/Mathf.Max(.001f,Time.deltaTime*5)),Time.deltaTime*6);
+            MarkMovement(pos,0);
             state.playerPos = pos;
             nearest = -1;
             float best = 5.2f*5.2f;
@@ -755,6 +1148,7 @@ namespace ScrapBreaker.Phase3
             car.RecallToGarage();
             vehicleTransforms[index].SetPositionAndRotation(U(car.position),Quaternion.identity);
             if (index == driving) { state.playerPos = car.position; speed = look = pitch = 0; }
+            UpdateChunks(state.playerPos,true);
             recalled = true;
             Changed(true);
             Banner("车辆已归位 · 原货保留");
@@ -794,7 +1188,7 @@ namespace ScrapBreaker.Phase3
                 pos = next;
                 car.yawDegrees = yaw;
             }
-            if (Vec3.SqrDistance(car.position,V(pos)) > .000001f || Mathf.Abs(Mathf.DeltaAngle(root.eulerAngles.y,car.yawDegrees)) > .001f) Changed();
+            MarkMovement(V(pos),car.yawDegrees);
             hover = spec.isHover ? .07f*Mathf.Sin(elapsed*2.7f) : 0;
             root.SetPositionAndRotation(pos + Vector3.up*hover,Quaternion.Euler(0,car.yawDegrees,0));
             state.playerPos = car.position = V(pos);
@@ -942,14 +1336,17 @@ namespace ScrapBreaker.Phase3
             charge = recoil = 0;
             Pose();
         }
+        float stepPhase, gait;
         void Pose()
         {
             int t = state.equippedToolIndex;
             Transform model = toolViews[t].transform;
             float kick = t == 0 ? 60 : t == 2 ? 17 : 5;
             var offset = t == 0 ? new Vector3(.31f,-.31f,.58f) : new Vector3(.32f,-.30f,.46f);
-            model.localPosition = offset - Vector3.forward * (recoil*.09f+charge*.04f);
-            model.localRotation = Quaternion.Euler((t == 0 ? 14 : -6) + recoil*kick-charge*22,-17,t == 0 ? 16 : 0);
+            float sway = gait*Mathf.Sin(stepPhase);
+            float lift = .004f*Mathf.Sin(elapsed*1.95f) + .007f*gait*Mathf.Sin(stepPhase*2);
+            model.localPosition = offset + new Vector3(.011f*sway,lift,-recoil*.09f-charge*.04f);
+            model.localRotation = Quaternion.Euler((t == 0 ? 14 : -6) + recoil*kick-charge*22,-17,(t == 0 ? 16 : 0)+sway*.8f);
         }
 
         void Aim()
@@ -983,20 +1380,25 @@ namespace ScrapBreaker.Phase3
         }
         void Area(Vector3 center,float radius,float damage,Phase3PartState ignore = null)
         {
-            for (int i = 0; i < state.parts.Count; i++)
+            Vec3 origin = V(center);
+            int count = grid.Query(origin,radius);
+            for (int k = 0; k < count; k++)
             {
-                var p = state.parts[i];
-                if (p != ignore && Vec3.SqrDistance(p.position,V(center)) <= radius*radius) Add(p,damage);
+                var p = state.parts[grid.matches[k]];
+                if (p != ignore && Vec3.SqrDistance(p.position,origin) <= radius*radius) Add(p,damage);
             }
         }
         void Cone(float range, float cosine, float damage, bool marksOnly)
         {
-            for (int i = 0; i < state.parts.Count; i++)
+            Vector3 origin = head.position, forward = head.forward;
+            int count = grid.Query(V(origin),range,true);
+            for (int k = 0; k < count; k++)
             {
+                int i = grid.matches[k];
                 var p = state.parts[i];
-                Vector3 to = U(p.position)+Vector3.up-head.position;
+                Vector3 to = U(p.position)+Vector3.up-origin;
                 if (to.sqrMagnitude > range*range || (marksOnly && !p.resonantMarked)) continue;
-                if (!marksOnly && Vector3.Dot(head.forward,to.normalized) < cosine) continue;
+                if (!marksOnly && Vector3.Dot(forward,to.normalized) < cosine) continue;
                 Add(p,damage,i == aim);
             }
         }
@@ -1119,7 +1521,7 @@ namespace ScrapBreaker.Phase3
             recoil = continuous ? .13f : 1;
             charge = 0;
             clock.primary = spec.primaryInterval;
-            if (secondary) clock.secondary[t] = spec.secondaryCooldown * Perks.CooldownMultiplier;
+            if (secondary) { clock.secondary[t] = spec.secondaryCooldown * Perks.CooldownMultiplier; Changed(); }
             bool success = Resolve(spec.level,spec.damageType,source,directAmount*2,spec.producesCompressed);
             if (success)
             {
@@ -1171,10 +1573,11 @@ namespace ScrapBreaker.Phase3
                 if (r.droppedPieces > 0)
                     FloatAt(aim >= 0 && state.parts[aim] == p ? contact : U(p.position) + Vector3.up,
                         Pieces(r.droppedPieces),Cyan,1);
-                Active(partTransforms[byId[p.id]].gameObject,false);
+                int index = byId[p.id];
+                SetPart(index,0);
+                statusList.Remove(index);
                 broken++;
                 cleared++;
-                if (!p.isTitanPart && !p.isTitanCore) EnqueueUnsupportedAbove(U(p.position));
                 if (p.isTitanPart && !p.isTitanCore) { armorLeft--; Sound(sfxTitanPartDown); }
                 if (p.isTitanCore)
                 {
@@ -1184,6 +1587,13 @@ namespace ScrapBreaker.Phase3
             }
             if (broken > 0)
             {
+                Physics.SyncTransforms();
+                for (int i = 0; i < results.Count; i++)
+                {
+                    var r = results[i];
+                    if (r.broke && !r.part.isTitanPart && !r.part.isTitanCore)
+                        EnqueueUnsupportedAbove(U(r.part.position));
+                }
                 RegisterBreaks(broken);
                 Sound(sfxBreakBurst);
                 AddTrauma(.38f);
@@ -1310,12 +1720,18 @@ namespace ScrapBreaker.Phase3
             {
                 bool acid = g == Phase2Gadget.AcidBomb;
                 int count = 0;
-                foreach (var p in state.parts)
+                // The collider hit may be outside the radius measured from the part pivot.
+                int n = grid.Query(center,acid ? 5 : 4.5f);
+                for (int k = -1; k < n; k++)
                 {
+                    if (k == -1 && target == null) continue;
+                    int index = k == -1 ? aim : grid.matches[k];
+                    var p = state.parts[index];
                     if (p.isLocked || p.isTitanCore || p.hp <= 0 ||
-                        (p != target && Vec3.SqrDistance(p.position,center) > (acid ? 25 : 20.25f))) continue;
+                        (k >= 0 && (p == target || Vec3.SqrDistance(p.position,center) > (acid ? 25 : 20.25f)))) continue;
                     if (acid) p.status.ApplyAcid(Phase3Catalog.AcidGadgetSourceLevel);
                     else p.status.ApplyCryo();
+                    statusList.Track(index,p);
                     count++;
                 }
                 if (count == 0) { Banner("范围内没有可作用的部件"); return; }
@@ -1328,18 +1744,21 @@ namespace ScrapBreaker.Phase3
 
         void TickStatus(float dt)
         {
+            if (statusList.Count == 0 && state.activeC4s.Count == 0) return;
             hits.Clear();
-            foreach (var p in state.parts)
+            for (int k = statusList.Count-1; k >= 0; k--)
             {
+                int index = statusList.activeStatusParts[k];
+                var p = state.parts[index];
                 var s = p.status;
-                if (p.hp <= 0 || (s.cryoRemaining <= 0 && s.acidRemaining <= 0)) continue;
                 int caster = s.acidCasterLevel;
                 int ticks = s.Tick(dt);
                 if (s.HasAcid && s.acidNextTickDelay <= ElementalStatusState.TimerEpsilon)
                     s.acidNextTickDelay = .00011f;
                 if (ticks > 0 && caster > 0)
                     Add(p,ticks*ElementalStatusState.ComputeAcidTickDamage(caster),false,false,caster,false);
-                Changed();
+                statusList.Track(index,p);
+                if (s.cryoRemaining <= 0 && s.acidRemaining <= 0) Changed();
             }
             Resolve(1,DamageType.AcidTick,DamageSourceKind.GadgetAcid,480);
             bool anyC4Detonated = false;
@@ -1348,7 +1767,6 @@ namespace ScrapBreaker.Phase3
                 var c = state.activeC4s[i];
                 float before = c.remainingFuse;
                 c.remainingFuse -= dt;
-                Changed();
                 if (c.remainingFuse > 0)
                 {
                     if (Mathf.CeilToInt(before) != Mathf.CeilToInt(c.remainingFuse)) Sound(sfxC4Beep);
@@ -1363,8 +1781,10 @@ namespace ScrapBreaker.Phase3
                 float range = C4Service.SplashRadius*(Perks.picked[4] ? 1.2f : 1);
                 float first = range*range, second = first;
                 Phase3PartState a = null,b = null;
-                foreach (var p in state.parts)
+                int n = grid.Query(c.fallbackPosition,range,true);
+                for (int k = 0; k < n; k++)
                 {
+                    var p = state.parts[grid.matches[k]];
                     if (p == primary || p.isLocked || p.hp <= 0 || p.EffectiveHardness > c.hardnessCap) continue;
                     float d = Vec3.SqrDistance(p.position,c.fallbackPosition);
                     if (d <= first) { second = first; b = a; first = d; a = p; }
@@ -1380,6 +1800,7 @@ namespace ScrapBreaker.Phase3
             }
             if (anyC4Detonated)
             {
+                Changed();
                 state.titan.RefreshAfterBatch(out bool advanced,out bool unlocked);
                 if (advanced) Banner("下一组泰坦护甲已开放");
                 if (unlocked) { Sound(sfxTitanCoreUnlock); Banner("核心已暴露 · 仅限手持量子射线左键"); }
@@ -1390,7 +1811,7 @@ namespace ScrapBreaker.Phase3
         // Presentation is independent of the number of raw pieces and of the simulation clock.
         const int ProxyLimit = 300;
         readonly List<Transform>[] pool = new List<Transform>[6];
-        readonly int[] used = new int[6];
+        readonly int[] used = new int[6], previousUsed = new int[6];
         readonly int[] proxyIndices = new int[ProxyLimit];
         readonly float[] proxyDistance = new float[ProxyLimit];
         readonly LineRenderer[] beams = new LineRenderer[3];
@@ -1404,7 +1825,12 @@ namespace ScrapBreaker.Phase3
 
         void InitEffects()
         {
-            for (int i = 0; i < pool.Length; i++) pool[i] = new List<Transform>();
+            int[] warm = {24,16,12,6,4,4};
+            for (int i = 0; i < pool.Length; i++)
+            {
+                pool[i] = new List<Transform>(warm[i]);
+                for (int k = 0; k < warm[i]; k++) CreateProxy(i);
+            }
             sawAudio = gameObject.AddComponent<AudioSource>();
             sawAudio.outputAudioMixerGroup = sfxSource.outputAudioMixerGroup;
             sawAudio.loop = true;
@@ -1438,7 +1864,13 @@ namespace ScrapBreaker.Phase3
         void OnDisable() => ResetImpact();
         void OnDestroy()
         {
+            if (writer != null)
+            {
+                lock (writeGate) { stopWriter = true; Monitor.PulseAll(writeGate); }
+                writer.Join();
+            }
             RestoreHitStop();
+            RestoreQuality();
             if (beamMaterial) Destroy(beamMaterial);
             if (font) Destroy(font);
         }
@@ -1509,12 +1941,14 @@ namespace ScrapBreaker.Phase3
         }
         readonly FallSlot[] fallingParts = new FallSlot[64];
         int fallingCount;
+        readonly Vector3[] landings = new Vector3[64];
 
         void EnqueueUnsupportedAbove(Vector3 brokenPos)
         {
-            Physics.SyncTransforms();
-            for (int i = 0; i < state.parts.Count; i++)
+            int count = grid.Query(V(brokenPos),2.4f,true);
+            for (int j = 0; j < count; j++)
             {
+                int i = grid.matches[j];
                 var p = state.parts[i];
                 if (p.hp <= 0 || p.isTitanPart || p.isTitanCore) continue;
                 float dx = p.position.x - brokenPos.x;
@@ -1560,6 +1994,7 @@ namespace ScrapBreaker.Phase3
         void TickFallingParts(float dt)
         {
             if (fallingCount == 0) return;
+            int landedCount = 0;
             for (int k = fallingCount - 1; k >= 0; k--)
             {
                 ref FallSlot f = ref fallingParts[k];
@@ -1582,9 +2017,12 @@ namespace ScrapBreaker.Phase3
                     Sound(p.isWood ? sfxHitWood : sfxHitMetal, .55f);
                     Changed();
                     fallingParts[k] = fallingParts[--fallingCount];
-                    EnqueueUnsupportedAbove(wp);
+                    landings[landedCount++] = wp;
                 }
             }
+            if (landedCount == 0) return;
+            Physics.SyncTransforms();
+            for (int k = 0; k < landedCount; k++) EnqueueUnsupportedAbove(landings[k]);
         }
 
         AudioClip[] playlist;
@@ -1669,22 +2107,31 @@ namespace ScrapBreaker.Phase3
             }
         }
 
+        void CreateProxy(int kind)
+        {
+            var prefab = kind < 3 ? loosePickupPrefabs[kind] : kind == 3 ? compressedOrbPrefab :
+                kind == 4 ? droneModelPrefab : c4ModelPrefab;
+            var obj = Instantiate(prefab,transform,false);
+            if (kind < 4)
+            {
+                obj.GetComponentsInChildren(true,renderScratch);
+                foreach (var mesh in renderScratch) mesh.shadowCastingMode = ShadowCastingMode.Off;
+            }
+            Active(obj,false);
+            pool[kind].Add(obj.transform);
+        }
         void Proxy(int kind,Vector3 location,float yawDeg)
         {
             var list = pool[kind];
             int index = used[kind]++;
-            if (index == list.Count)
-            {
-                var prefab = kind < 3 ? loosePickupPrefabs[kind] : kind == 3 ? compressedOrbPrefab :
-                    kind == 4 ? droneModelPrefab : c4ModelPrefab;
-                list.Add(Instantiate(prefab,transform,false).transform);
-            }
+            if (index == list.Count) CreateProxy(kind);
             var obj = list[index];
             obj.SetPositionAndRotation(location, yawDeg != 0f ? Quaternion.Euler(0f, yawDeg, 0f) : Quaternion.identity);
             Active(obj.gameObject,true);
         }
         void SyncViews()
         {
+            Array.Copy(used,previousUsed,used.Length);
             Array.Clear(used,0,used.Length);
             int count = 0, farthest = 0;
             for (int i = 0; i < state.groundPiles.Count; i++)
@@ -1718,31 +2165,20 @@ namespace ScrapBreaker.Phase3
                 Proxy(4,U(d.position) + Vector3.up*(d.phase == DronePhase.Idle ? 0 : 1.6f), 0f);
             foreach (var c in state.activeC4s) Proxy(5,U(c.fallbackPosition), 0f);
             for (int k = 0; k < used.Length; k++)
-                for (int i = used[k]; i < pool[k].Count; i++)
+                for (int i = used[k]; i < previousUsed[k]; i++)
                     Active(pool[k][i].gameObject,false);
         }
 
         // Minimum remaining surplus across every future hardness gate. Never count T6
         // proceeds, a prospective bonus, or the same piece in both a part and a stock.
+        readonly long[] remainingValue = new long[8];
         long OptionalBudget()
         {
             long liquid = Money.wallet + Money.bag.TotalBaseValue;
             foreach (var v in state.vehicles) liquid += v.cargo.TotalBaseValue;
             foreach (var d in state.drones) liquid += d.cargo.TotalBaseValue;
             foreach (var p in state.groundPiles) liquid += p.stock.TotalBaseValue;
-            long limit = Money.wallet;
-            for (int level = Money.highestToolLevel; level < 8; level++)
-            {
-                foreach (var p in state.parts)
-                {
-                    if (p.zoneId > 5 || p.isLocked || p.requiredToolLevel > level ||
-                        (level > Money.highestToolLevel && p.requiredToolLevel < level)) continue;
-                    liquid += (long)(p.pieces-Phase2PartState.PaidPieces(p.paidMask,p.pieces))*p.unitPrice;
-                }
-                liquid -= Phase3Catalog.Tools[level].price;
-                limit = Math.Min(limit,liquid);
-            }
-            return Math.Max(0,limit);
+            return state.OptionalBudget(liquid,remainingValue);
         }
 
         // Input routing is mutually exclusive. Closing a panel never swings a tool.
@@ -1795,7 +2231,90 @@ namespace ScrapBreaker.Phase3
             Sound(sfxUiClick);
             return true;
         }
-        bool SettingsInput(Text volume, Text impact)
+        const string QualityPreference = "ScrapBreaker.Phase3.Quality";
+        static readonly string[] QualityNames = { "高","均衡","流畅" };
+        static readonly string[] QualityLabels = { "画质：高","画质：均衡","画质：流畅" };
+        int quality, sampleFrames;
+        float sampleSeconds;
+        Text titleQuality, pauseQuality, perfText;
+        GameObject perfPanel;
+        UniversalRenderPipelineAsset pipeline;
+        float oldDistance, oldPipelineDistance, oldBias;
+        int oldMSAA, oldPipelineMSAA;
+
+        void InitQuality()
+        {
+            oldBias = QualitySettings.lodBias;
+            oldDistance = QualitySettings.shadowDistance;
+            oldMSAA = QualitySettings.antiAliasing;
+            pipeline = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
+            if (pipeline)
+            {
+                oldPipelineDistance = pipeline.shadowDistance;
+                oldPipelineMSAA = pipeline.msaaSampleCount;
+            }
+            quality = Mathf.Clamp(PlayerPrefs.GetInt(QualityPreference,1),0,2);
+            ApplyQuality();
+        }
+
+        void ApplyQuality()
+        {
+            bool high = quality == 0, low = quality == 2;
+            viewRadius = high ? 84 : low ? 52 : 68;
+            castRadius = high ? 34 : low ? 16 : 24;
+            QualitySettings.lodBias = high ? 1.35f : low ? .72f : 1f;
+            QualitySettings.shadowDistance = high ? 72 : low ? 38 : 56;
+            QualitySettings.antiAliasing = low ? 0 : 2;
+            if (pipeline)
+            {
+                pipeline.shadowDistance = QualitySettings.shadowDistance;
+                pipeline.msaaSampleCount = low ? 1 : 2;
+            }
+            var data = eye.GetUniversalAdditionalCameraData();
+            data.antialiasing = low ? AntialiasingMode.FastApproximateAntialiasing :
+                AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+            data.antialiasingQuality = AntialiasingQuality.Medium;
+            if (ready) UpdateChunks(streamFocus,true);
+        }
+
+        void RestoreQuality()
+        {
+            if (!ready) return;
+            QualitySettings.lodBias = oldBias;
+            QualitySettings.shadowDistance = oldDistance;
+            QualitySettings.antiAliasing = oldMSAA;
+            if (!pipeline) return;
+            pipeline.shadowDistance = oldPipelineDistance;
+            pipeline.msaaSampleCount = oldPipelineMSAA;
+        }
+
+        int VisibleParts()
+        {
+            int count = visibleCount;
+            foreach (var p in titanParts)
+                if (p.hp > 0 && !WorldChunkGrid.IsChunkActive(activeMask,p.chunkIndex)) count--;
+            return count;
+        }
+
+        void MonitorFrames()
+        {
+            if (Input.GetKeyDown(KeyCode.F3))
+            {
+                Active(perfPanel,!perfPanel.activeSelf);
+                sampleFrames = 0;
+                sampleSeconds = 0;
+            }
+            if (!perfPanel.activeSelf) return;
+            sampleFrames++;
+            sampleSeconds += Time.unscaledDeltaTime;
+            if (sampleSeconds < .25f) return;
+            perfText.text = string.Format("{0:0} FPS  |  {1:0.0} ms  |  激活 {2}  |  阴影 {3}  |  {4}",
+                sampleFrames/sampleSeconds,1000*sampleSeconds/sampleFrames,VisibleParts(),shadowCount,QualityNames[quality]);
+            sampleFrames = 0;
+            sampleSeconds = 0;
+        }
+
+        bool SettingsInput(Text volume, Text impact, Text qualityButton)
         {
             if (Pressed(volume,Ice))
             {
@@ -1803,6 +2322,13 @@ namespace ScrapBreaker.Phase3
                 AudioListener.volume = Volumes[volumeIndex];
                 titleVolume.text = pauseVolume.text = VolumeLabels[volumeIndex];
                 PlayerPrefs.SetInt(VolumePreference,volumeIndex);
+            }
+            else if (Pressed(qualityButton,Ice))
+            {
+                quality = (quality+1)%QualityNames.Length;
+                ApplyQuality();
+                titleQuality.text = pauseQuality.text = QualityLabels[quality];
+                PlayerPrefs.SetInt(QualityPreference,quality);
             }
             else if (Pressed(impact,Ice))
             {
@@ -1830,13 +2356,14 @@ namespace ScrapBreaker.Phase3
                 CancelConfirmation();
                 ShowControls(!controlsPanel.activeSelf);
             }
-            else if (SettingsInput(titleVolume,titleImpact)) CancelConfirmation();
+            else if (SettingsInput(titleVolume,titleImpact,titleQuality)) CancelConfirmation();
             else if (Pressed(titleQuit,Ice)) QuitGame();
             else if (confirmNew && Input.GetMouseButtonDown(0)) CancelConfirmation();
         }
         void QuitGame()
         {
-            if (!Flush(true)) return;
+            if (!FlushSync(true)) return;
+            quitSaved = true;
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.isPlaying = false;
 #else
@@ -1848,10 +2375,10 @@ namespace ScrapBreaker.Phase3
             bool click = Input.GetMouseButtonDown(0);
             if (paused)
             {
-                if (SettingsInput(pauseVolume,pauseImpact)) return;
+                if (SettingsInput(pauseVolume,pauseImpact,pauseQuality)) return;
                 if (Pressed(returnButton,Cyan))
                 {
-                    if (Flush(true)) OpenTitle();
+                    if (FlushSync(true)) OpenTitle();
                 }
                 else if (Pressed(quitButton,Mint)) QuitGame();
                 return;
@@ -2161,47 +2688,53 @@ namespace ScrapBreaker.Phase3
             AudioListener.volume = Volumes[volumeIndex];
             var panel = new Color(.02f,.047f,.078f,.98f);
             titlePanel = Element(root,"Title",0,0,1920,1080).gameObject;
-            titleCard = Box(titlePanel.transform,0,0,688,688,panel).rectTransform;
-            Box(titleCard,0,342,688,4,Cyan);
-            Caption(titleCard,0,253,670,64,Ice,"SCRAP BREAKER",96).fontStyle = FontStyle.Bold;
-            Caption(titleCard,0,179,630,27,Cyan,"废墟拆解者  ·  v1.0",48);
-            Box(titleCard,0,134,520,2,Steel);
-            titleButtons = Element(titleCard,"Actions",0,0,520,560);
-            continueButton = MenuButton(titleButtons,86,"",Mint);
-            newButton = MenuButton(titleButtons,16,"开始新游戏",Mint);
-            controlsButton = MenuButton(titleButtons,-54,"操作指南",Cyan);
-            titleVolume = MenuButton(titleButtons,-124,VolumeLabels[volumeIndex],Ice);
-            titleImpact = MenuButton(titleButtons,-194,ImpactLabel,Ice);
-            titleQuit = MenuButton(titleButtons,-264,"退出游戏",Ice);
-            titleStatus = Caption(titleCard,0,-316,670,18,Gold);
+            titleCard = Box(titlePanel.transform,0,0,688,758,panel).rectTransform;
+            Box(titleCard,0,377,688,4,Cyan);
+            Caption(titleCard,0,288,670,64,Ice,"SCRAP BREAKER",96).fontStyle = FontStyle.Bold;
+            Caption(titleCard,0,214,630,27,Cyan,"废墟拆解者  ·  v1.1",48);
+            Box(titleCard,0,169,520,2,Steel);
+            titleButtons = Element(titleCard,"Actions",0,0,520,640);
+            continueButton = MenuButton(titleButtons,121,"",Mint);
+            newButton = MenuButton(titleButtons,51,"开始新游戏",Mint);
+            controlsButton = MenuButton(titleButtons,-19,"操作指南",Cyan);
+            titleVolume = MenuButton(titleButtons,-89,VolumeLabels[volumeIndex],Ice);
+            titleQuality = MenuButton(titleButtons,-159,QualityLabels[quality],Ice);
+            titleImpact = MenuButton(titleButtons,-229,ImpactLabel,Ice);
+            titleQuit = MenuButton(titleButtons,-299,"退出游戏",Ice);
+            titleStatus = Caption(titleCard,0,-351,670,18,Gold);
 
-            controlsPanel = Box(titlePanel.transform,364,0,636,688,panel).gameObject;
+            controlsPanel = Box(titlePanel.transform,364,0,636,758,panel).gameObject;
             var guide = controlsPanel.transform;
-            Box(guide,0,342,636,4,Mint);
-            Caption(guide,0,284,600,30,Mint,"操作指南",52);
+            Box(guide,0,377,636,4,Mint);
+            Caption(guide,0,310,600,30,Mint,"操作指南",52);
             string[] keys = {"WASD   /   Shift","Space","左键   /   右键","1–8   /   滚轮","Q   /   G","V","F",
-                "E   /   Shift + E","C   /   R","F5","Esc","Alt + Enter"};
+                "E   /   Shift + E","C   /   R","F3","F5","Esc","Alt + Enter"};
             string[] actions = {"移动或驾驶   /   加速","跳跃，驾驶时制动","拆解   /   工具技能","切换已解锁的工具",
                 "切换道具   /   使用道具","扫描 45 米内的稀土","步行到回收站打开商店","上下车   /   背包装车",
-                "机甲压缩   /   驾驶时召回载具","保存进度","暂停或恢复游戏","切换全屏或窗口"};
+                "机甲压缩   /   驾驶时召回载具","显示或隐藏性能监视","保存进度","暂停或恢复游戏","切换全屏或窗口"};
             for (int i = 0; i < keys.Length; i++)
             {
-                float y = 212-i*44;
+                float y = 244-i*46;
                 Box(guide,0,y+22,550,1,Steel);
                 Caption(guide,-175,y,196,20,Cyan,keys[i]).alignment = TextAnchor.MiddleLeft;
                 Caption(guide,104,y,348,20,Ice,actions[i]).alignment = TextAnchor.MiddleLeft;
             }
 
-            pausePanel = Box(root,0,0,728,500,panel).gameObject;
+            pausePanel = Box(root,0,0,728,570,panel).gameObject;
             var pause = pausePanel.transform;
-            Box(pause,0,248,728,4,Cyan);
-            Caption(pause,0,192,700,29,Cyan,"作业暂停",48);
-            Caption(pause,0,138,704,18,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
-            pauseVolume = MenuButton(pause,75,VolumeLabels[volumeIndex],Ice);
-            pauseImpact = MenuButton(pause,6,ImpactLabel,Ice);
-            returnButton = MenuButton(pause,-63,"返回主菜单",Cyan);
-            quitButton = MenuButton(pause,-132,readOnly ? "退出只读试玩" : "保存并退出游戏",Mint);
-            Caption(pause,0,-203,700,19,Dim,readOnly ? "只读试玩    /    ESC 恢复作业" : "F5 保存进度    /    ESC 恢复作业");
+            Box(pause,0,283,728,4,Cyan);
+            Caption(pause,0,227,700,29,Cyan,"作业暂停",48);
+            Caption(pause,0,173,704,18,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
+            pauseVolume = MenuButton(pause,110,VolumeLabels[volumeIndex],Ice);
+            pauseQuality = MenuButton(pause,41,QualityLabels[quality],Ice);
+            pauseImpact = MenuButton(pause,-28,ImpactLabel,Ice);
+            returnButton = MenuButton(pause,-97,"返回主菜单",Cyan);
+            quitButton = MenuButton(pause,-166,readOnly ? "退出只读试玩" : "保存并退出游戏",Mint);
+            Caption(pause,0,-238,700,19,Dim,readOnly ? "只读试玩    /    ESC 恢复作业" : "F3 性能监视    /    F5 保存进度    /    ESC 恢复作业");
+
+            perfPanel = Box(root,736,506,418,42,Ink).gameObject;
+            perfText = Caption(perfPanel.transform,0,0,414,15,Mint);
+            perfPanel.SetActive(false);
         }
         void InitUI()
         {
@@ -2301,18 +2834,19 @@ namespace ScrapBreaker.Phase3
             scanCount = 0;
             float closest = float.PositiveInfinity;
             Vector3 target = Vector3.zero;
-            for (int i = 0; i < state.parts.Count+state.groundPiles.Count; i++)
+            int count = grid.Query(state.playerPos,45,true);
+            for (int i = 0; i < count+state.groundPiles.Count; i++)
             {
                 Vec3 pos;
-                if (i < state.parts.Count)
+                if (i < count)
                 {
-                    var p = state.parts[i];
+                    var p = state.parts[grid.matches[i]];
                     if (p.hp <= 0 || p.pickupKind != 2) continue;
                     pos = p.position;
                 }
                 else
                 {
-                    var pile = state.groundPiles[i-state.parts.Count];
+                    var pile = state.groundPiles[i-count];
                     if (pile.visualKind != 2) continue;
                     pos = pile.position;
                 }

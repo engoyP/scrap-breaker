@@ -12,7 +12,7 @@ namespace ScrapBreaker
     {
         const string Phase3ScenePath = "Assets/_Project/Scenes/Phase3_World.unity";
         const string IconAssetPath = "Assets/_Project/Art/Textures/AppIcon_ScrapBreaker.png";
-        const string AppVersion = "1.0.0";
+        const string AppVersion = "1.1.0";
 
         [MenuItem("Scrap Breaker/Build Windows Game (.exe)")]
         public static void BuildWindowsStandalone()
@@ -188,7 +188,8 @@ namespace ScrapBreaker
                 "- F                    : 打开回收站商店终端\r\n" +
                 "- E / Shift+E / C / R  : 载具上下车 / 背包装车 / 机甲压缩 / 召回归位\r\n" +
                 "- F5                   : 手动保存进度\r\n" +
-                "- Esc                  : 暂停菜单（音量、震动开关、返回主菜单、保存并退出）\r\n" +
+                "- F3                   : 开关右上角帧率 / 性能监视浮标\r\n" +
+                "- Esc                  : 暂停菜单（主音量、震动顿帧、高/均衡/流畅画质、返回主菜单、保存并退出）\r\n" +
                 "- Alt + Enter          : 切换全屏 / 窗口模式\r\n\r\n" +
                 "【存档路径】\r\n" +
                 "%USERPROFILE%\\AppData\\LocalLow\\ScrapBreakerStudio\\Scrap Breaker\\phase3_world.json\r\n";

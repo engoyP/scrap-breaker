@@ -404,6 +404,117 @@ namespace ScrapBreaker.Phase3
         }
     }
 
+    // Runtime-only indices. Part motion is vertical, so XZ links survive a collapse.
+    // Query results are scratch space, consumed before the next query.
+    internal sealed class Phase3PartGrid
+    {
+        internal const int GridSize = 32;
+        internal const float CellSize = WorldChunkGrid.WorldSize / GridSize;
+        internal readonly int[] cellHead = new int[GridSize * GridSize];
+        internal readonly int[] partNext, matches;
+
+        internal Phase3PartGrid(int count)
+        {
+            partNext = new int[count];
+            matches = new int[count];
+        }
+
+        internal static int Coord(float position)
+        {
+            return Math.Max(0, Math.Min(GridSize - 1, (int)((position + WorldChunkGrid.WorldHalfSize) / CellSize)));
+        }
+
+        internal void Build(List<Phase3PartState> parts)
+        {
+            for (int i = 0; i < cellHead.Length; i++) cellHead[i] = -1;
+            for (int i = parts.Count - 1; i >= 0; i--)
+            {
+                Vec3 p = parts[i].position;
+                int cell = Coord(p.z) * GridSize + Coord(p.x);
+                partNext[i] = cellHead[cell];
+                cellHead[cell] = i;
+            }
+        }
+
+        // Broad phase only. Keep original 3D/angle tests and authored tie order where needed.
+        internal int Query(Vec3 center, float radius, bool ordered = false)
+        {
+            int minX = Coord(center.x - radius), maxX = Coord(center.x + radius);
+            int minZ = Coord(center.z - radius), maxZ = Coord(center.z + radius);
+            int count = 0;
+            for (int z = minZ; z <= maxZ; z++)
+                for (int x = minX; x <= maxX; x++)
+                    for (int i = cellHead[z * GridSize + x]; i >= 0; i = partNext[i])
+                        matches[count++] = i;
+            if (ordered && count > 1) SortMatches(count);
+            return count;
+        }
+
+        // Unity Mono's generic Array.Sort allocates a comparer wrapper on each query.
+        // In-place heapsort preserves authored order without allocating even on large scans.
+        void SortMatches(int count)
+        {
+            for (int i = count/2 - 1; i >= 0; i--) Sift(i, count);
+            while (--count > 0)
+            {
+                int top = matches[0];
+                matches[0] = matches[count];
+                matches[count] = top;
+                Sift(0, count);
+            }
+        }
+
+        void Sift(int parent, int count)
+        {
+            int value = matches[parent];
+            for (int child = parent*2+1; child < count; child = parent*2+1)
+            {
+                if (child+1 < count && matches[child+1] > matches[child]) child++;
+                if (matches[child] <= value) break;
+                matches[parent] = matches[child];
+                parent = child;
+            }
+            matches[parent] = value;
+        }
+    }
+
+    internal sealed class Phase3StatusList
+    {
+        internal readonly int[] activeStatusParts;
+        readonly int[] slot;
+        readonly bool[] inStatusList;
+        internal int Count { get; private set; }
+
+        internal Phase3StatusList(int capacity)
+        {
+            activeStatusParts = new int[capacity];
+            slot = new int[capacity];
+            inStatusList = new bool[capacity];
+        }
+
+        internal void Track(int index, Phase3PartState part)
+        {
+            if (part.hp <= 0 || (part.status.cryoRemaining <= 0 && part.status.acidRemaining <= 0))
+            {
+                Remove(index);
+                return;
+            }
+            if (inStatusList[index]) return;
+            inStatusList[index] = true;
+            slot[index] = Count;
+            activeStatusParts[Count++] = index;
+        }
+
+        internal void Remove(int index)
+        {
+            if (!inStatusList[index]) return;
+            int last = activeStatusParts[--Count];
+            activeStatusParts[slot[index]] = last;
+            slot[last] = slot[index];
+            inStatusList[index] = false;
+        }
+    }
+
     [Serializable]
     public sealed class Phase3SaveSnapshot
     {
@@ -426,6 +537,39 @@ namespace ScrapBreaker.Phase3
         public Vec3 playerPos;
         public bool victory;
 
+        internal static Phase3PartState FreshPart(Phase3PartState source)
+        {
+            // Mutable damage fields and the status object start at their constructor defaults.
+            return new Phase3PartState {
+                id = source.id, parentObjectId = source.parentObjectId, zoneId = source.zoneId,
+                requiredToolLevel = source.requiredToolLevel, maxHp = source.maxHp, hp = source.maxHp,
+                pieces = source.pieces, unitPrice = source.unitPrice, pickupKind = source.pickupKind,
+                titanGroup = source.titanGroup, chunkIndex = source.chunkIndex, isLocked = source.isLocked,
+                isTitanPart = source.isTitanPart, isTitanCore = source.isTitanCore, isWood = source.isWood,
+                position = source.position, displayName = source.displayName
+            };
+        }
+
+        internal long OptionalBudget(long liquid, long[] remaining)
+        {
+            int owned = economy.highestToolLevel;
+            if (owned >= 8) return economy.wallet;
+            Array.Clear(remaining, 0, remaining.Length);
+            foreach (var p in parts)
+            {
+                if (p.zoneId > 5 || p.isLocked || p.requiredToolLevel >= 8) continue;
+                int gate = Math.Max(owned, p.requiredToolLevel);
+                remaining[gate] += (long)(p.pieces - Phase2PartState.PaidPieces(p.paidMask, p.pieces)) * p.unitPrice;
+            }
+            long limit = economy.wallet;
+            for (int level = owned; level < 8; level++)
+            {
+                liquid += remaining[level] - Phase3Catalog.Tools[level].price;
+                limit = Math.Min(limit, liquid);
+            }
+            return Math.Max(0, limit);
+        }
+
         public float ComputeClearRatio()
         {
             if (parts == null || parts.Count == 0) return 0f;
@@ -434,6 +578,17 @@ namespace ScrapBreaker.Phase3
                 if (parts[i].hp <= 0f) cleared++;
             return (float)cleared / parts.Count;
         }
+
+        // Scratch is neither serialized nor shared between validation threads. Only the
+        // 13 Titan references need a lookup table. Never retain a world in a static cache.
+        sealed class ValidationScratch
+        {
+            internal readonly HashSet<int> batches = new HashSet<int>(), vehicles = new HashSet<int>(),
+                piles = new HashSet<int>(), parts = new HashSet<int>(), charges = new HashSet<int>(),
+                titanIds = new HashSet<int>();
+            internal readonly Dictionary<int, Phase3PartState> titanParts = new Dictionary<int, Phase3PartState>(13);
+        }
+        [ThreadStatic] static ValidationScratch validation;
 
         // Full conservation + tamper validation across Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts.
         public bool Validate(List<Phase3PartState> authoredTemplate)
@@ -468,7 +623,9 @@ namespace ScrapBreaker.Phase3
             for (int i = 0; i < 4; i++)
                 if (economy.gadgetCounts[i] < 0 || economy.gadgetCounts[i] > Phase2ShopDefs.MaxCarryPerConsumable) return false;
 
-            var seenBatchIds = new HashSet<int>();
+            var cache = validation ?? (validation = new ValidationScratch());
+            var seenBatchIds = cache.batches;
+            seenBatchIds.Clear();
             int maxBatchId = 0;
             if (!TrackBatches(economy.bag, seenBatchIds, ref maxBatchId)) return false;
 
@@ -478,7 +635,8 @@ namespace ScrapBreaker.Phase3
             // Validate 3 vehicles (order, ownership/tier lock, +20% cargo perk awareness)
             if (vehicles == null || vehicles.Count != 3) return false;
             bool hasCargoBonus = perks.HasVehicleCargoBonus;
-            var seenVehicleIds = new HashSet<int>();
+            var seenVehicleIds = cache.vehicles;
+            seenVehicleIds.Clear();
             for (int i = 0; i < vehicles.Count; i++)
             {
                 var v = vehicles[i];
@@ -491,7 +649,8 @@ namespace ScrapBreaker.Phase3
 
             // Validate ground piles
             if (groundPiles == null) return false;
-            var seenPileIds = new HashSet<int>();
+            var seenPileIds = cache.piles;
+            seenPileIds.Clear();
             int maxPileId = 0;
             for (int i = 0; i < groundPiles.Count; i++)
             {
@@ -516,7 +675,9 @@ namespace ScrapBreaker.Phase3
             if (nextBatchId <= maxBatchId || nextPileId <= maxPileId || nextDroneId != drones.Count + 1) return false;
 
             // Validate authored parts
-            var seenPartIds = new HashSet<int>();
+            var seenPartIds = cache.parts;
+            seenPartIds.Clear();
+            cache.titanParts.Clear();
             long paidRaw = 0;
             long paidVal = 0;
             for (int i = 0; i < parts.Count; i++)
@@ -544,6 +705,7 @@ namespace ScrapBreaker.Phase3
                 if (p.hp <= 0f && (p.status.HasCryo || p.status.HasAcid || p.meltStacks != 0 || p.resonantMarked))
                     return false;
 
+                if (p.isTitanPart || p.isTitanCore) cache.titanParts.Add(p.id, p);
                 int paid = Phase2PartState.PaidPieces(p.paidMask, p.pieces);
                 paidRaw += paid;
                 paidVal += (long)paid * p.unitPrice;
@@ -551,7 +713,8 @@ namespace ScrapBreaker.Phase3
 
             // Validate C4s
             if (activeC4s == null) return false;
-            var seenChargeIds = new HashSet<int>();
+            var seenChargeIds = cache.charges;
+            seenChargeIds.Clear();
             int maxChargeId = 0;
             for (int i = 0; i < activeC4s.Count; i++)
             {
@@ -565,7 +728,8 @@ namespace ScrapBreaker.Phase3
             if (accountedRaw != paidRaw || accountedVal != paidVal) return false;
 
             // Validate 12-part + core Titan group locks
-            var seenTitanIds = new HashSet<int>();
+            var seenTitanIds = cache.titanIds;
+            seenTitanIds.Clear();
             bool prevCleared = true;
             for (int g = 0; g < 4; g++)
             {
@@ -575,7 +739,8 @@ namespace ScrapBreaker.Phase3
                 for (int k = 0; k < 3; k++)
                 {
                     if (!seenTitanIds.Add(ids[k])) return false;
-                    var tp = FindPart(parts, ids[k]);
+                    Phase3PartState tp;
+                    cache.titanParts.TryGetValue(ids[k], out tp);
                     if (tp == null || !tp.isTitanPart || tp.titanGroup != g) return false;
                     if (tp.isLocked == prevCleared) return false;
                     if (!prevCleared && tp.hp < tp.maxHp) return false;
@@ -584,7 +749,8 @@ namespace ScrapBreaker.Phase3
                 prevCleared = prevCleared && (alive == 0);
             }
 
-            var core = FindPart(parts, titan.corePartId);
+            Phase3PartState core;
+            cache.titanParts.TryGetValue(titan.corePartId, out core);
             if (core == null || !core.isTitanCore || !seenTitanIds.Add(core.id)) return false;
             if (titan.coreUnlocked != prevCleared) return false;
             if (core.isLocked == prevCleared) return false;
@@ -593,13 +759,6 @@ namespace ScrapBreaker.Phase3
             if (titan.coreDestroyed != coreDead || victory != coreDead) return false;
 
             return true;
-        }
-
-        static Phase3PartState FindPart(List<Phase3PartState> list, int id)
-        {
-            for (int i = 0; i < list.Count; i++)
-                if (list[i].id == id) return list[i];
-            return null;
         }
 
         static bool TrackBatches(BatchInventory inv, HashSet<int> seen, ref int maxId)

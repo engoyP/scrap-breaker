@@ -20,10 +20,10 @@
   - 粘性 C4、液氮喷罐（脆化）、强酸腐蚀弹（固定来源等级腐蚀 + 破甲）、微型黑洞（单次不可重入压缩）。
   - 15 次确定性种子三选一（含池耗尽后一次性兜底词条），支持完整历史重放校验。
 - **Cold Night Industrial Art & Layered Dynamic Audio（冷夜工业低模美学 + 分层动态音画）**
-  - 32 件 Blender 倒角低模 GLB 资产共享统一 `512×512` PBR 调色板，配合世界空间三平面做旧工业 PBR 着色器、ACES 电影级色调映射、4× MSAA、SSAO 与月晕夜空盒。
-  - 9,839 件高密度三层叠放废墟零件，支持抽底后重力连锁垮塌；5 首全图平滑交叉淡入淡出连续 BGM 歌单 + 28 条工业打击/压缩/无人机/泰坦 SFX，经 `ColdNight.mixer` 与 `MasterCeiling` 限幅器输出。
+  - 32 件 Blender 倒角低模 GLB 资产搭载定制 `IndustrialPropPBR` 着色器（拉丝金属/哑光做旧质感、逐件随机风化、接触压暗、冷月菲涅尔边缘光与 GPU Instancing），配合解析导数三平面 `IndustrialWorldPBR`（雨湿沥青积水反光、混凝土接缝）、流动夜空与天际线、`VolumetricLightCone` 体积光锥、ACES 色调映射、2× MSAA + SMAA、半分辨率 Depth SSAO 与三档自动减面 LOD（LOD0/LOD1/LOD2）。
+  - 9,839 件高密度三层叠放废墟零件，支持抽底后重力连锁垮塌；32×32 零 GC 空间网格细粒度分帧流式渲染/碰撞/近距阴影 + 单线程后台分页原子存档；5 首全图平滑交叉淡入淡出连续 BGM 歌单 + 28 条工业打击/压缩/无人机/泰坦 SFX，经 `ColdNight.mixer` 与 `MasterCeiling` 限幅器输出。
 - **Standalone Windows App & Strict Atomic Saves（独立 Windows 应用体验 + 严格守恒与原子双备份存档）**
-  - 启动标题主菜单（继续存档 / 归档开新局 / 操作指南 / 主音量与震动顿帧设置 / 新手三步上手引导）与一键打包 `.exe` / 可分享 `.zip` 管线。
+  - 启动标题主菜单（继续存档 / 归档开新局 / 操作指南 / 主音量、震动顿帧与「高/均衡/流畅」三档画质 / `F3` 性能监视浮标 / 新手三步上手引导）与一键打包 `.exe` / 可分享 `.zip` 管线。
   - 原始零件数与基础价值全链路守恒（`Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts`），写临时文件后原子替换 `.bak`，自动归档跨版本布局旧档并支持双坏档只读保护。
 
 ## Asset Showcase / 资产预览
@@ -44,7 +44,7 @@
 1. 在 Unity Hub 中打开 [`UnityProject/`](UnityProject/)，等待资源与包导入完成。
 2. 在顶部菜单执行：
    - **Phase 3 完整大世界（推荐）**：`Scrap Breaker → Build Phase 3 World (260m)` → `Scrap Breaker → Validate Phase 3`
-   - **一键打包独立可分享应用（发给朋友）**：`Scrap Breaker → Package Shareable App (.zip)`，自动生成含自定义图标与 `开始前必读.txt` 的 `Release/ScrapBreaker-Win64-v1.0.0.zip`（或选 `Build Windows Game (.exe)` 仅生成 `Build/ScrapBreaker/ScrapBreaker.exe`）
+   - **一键打包独立可分享应用（发给朋友）**：`Scrap Breaker → Package Shareable App (.zip)`，自动生成含自定义图标与 `开始前必读.txt` 的 `Release/ScrapBreaker-Win64-v1.1.0.zip`（或选 `Build Windows Game (.exe)` 仅生成 `Build/ScrapBreaker/ScrapBreaker.exe`）
    - Phase 2 机制原型场：`Scrap Breaker → Build Phase 2 Prototype` → `Scrap Breaker → Validate Phase 2`
    - Phase 1 垂直切片：`Scrap Breaker → Build Phase 1` → `Scrap Breaker → Validate Phase 1`
 3. 点击 **Play** 即可开始试玩。
@@ -58,19 +58,19 @@
 | 切换工具（Lv.1–Lv.8） | `1`–`8` 或鼠标滚轮 |
 | 切换 / 部署道具（C4 / 液氮 / 强酸 / 黑洞） | `Q` / `G` |
 | 45m X 光稀土扫描 | `V` |
-| 回收站商店终端 / 手动保存 / 暂停菜单 | `F` / `F5` / `Esc` |
+| 回收站商店终端 / 手动保存 / 性能监视 / 暂停菜单 | `F` / `F5` / `F3` / `Esc` |
 | 载具上下车 / 背包装车 / 机甲压缩 / 召回归位 | `E` / `Shift+E` / `C` / `R` |
 | 切换全屏 / 窗口模式 | `Alt + Enter` |
 
 ## Automated Rule Tests / 自动化规则测试
 
-项目内置 3 套离线纯 C# 规则回归套件（总计 **13,309** 条检查断言）：
+项目内置 3 套离线纯 C# 规则回归套件（总计 **13,455** 条检查断言）：
 
 ```powershell
 # Phase 2 规则回归（86 条断言）
 powershell -ExecutionPolicy Bypass -File UnityProject/tools/tests/run_phase2_rules.ps1
 
-# Phase 3 规则回归（665 条断言）
+# Phase 3 规则回归（811 条断言）
 powershell -ExecutionPolicy Bypass -File UnityProject/tools/tests/run_phase3_rules.ps1
 ```
 

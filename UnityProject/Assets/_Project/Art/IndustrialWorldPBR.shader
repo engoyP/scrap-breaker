@@ -12,12 +12,31 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
         _PanelScale ("Panel / Slab Seam Scale", Float) = 0.25
         _SeamStrength ("Seam Strength", Range(0, 1)) = 0.35
         _BumpStrength ("Micro Normal Strength", Range(0, 1)) = 0.35
+        _PuddleAmount ("Rain Puddle Coverage", Range(0, 1)) = 0.0
     }
 
     SubShader
     {
         Tags { "RenderType"="Opaque" "RenderPipeline"="UniversalPipeline" "Queue"="Geometry" }
         LOD 300
+
+        HLSLINCLUDE
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+            CBUFFER_START(UnityPerMaterial)
+                half4 _BaseColor;
+                half4 _AltColor;
+                half _Metallic;
+                half _Smoothness;
+                half _SmoothnessVar;
+                float _GrainScale;
+                float _MacroScale;
+                float _PanelScale;
+                half _SeamStrength;
+                half _BumpStrength;
+                half _PuddleAmount;
+            CBUFFER_END
+        ENDHLSL
 
         Pass
         {
@@ -33,14 +52,15 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
             #pragma multi_compile_fog
+            #pragma multi_compile_instancing
 
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
             struct Attributes
             {
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct Varyings
@@ -49,20 +69,8 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 float3 positionWS : TEXCOORD0;
                 float3 normalWS : TEXCOORD1;
                 half fogFactor : TEXCOORD2;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
-
-            CBUFFER_START(UnityPerMaterial)
-                half4 _BaseColor;
-                half4 _AltColor;
-                half _Metallic;
-                half _Smoothness;
-                half _SmoothnessVar;
-                float _GrainScale;
-                float _MacroScale;
-                float _PanelScale;
-                half _SeamStrength;
-                half _BumpStrength;
-            CBUFFER_END
 
             float Hash21(float2 p)
             {
@@ -71,38 +79,41 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 return frac(p.x * p.y);
             }
 
-            float ValueNoise(float2 p)
+            // Single-pass analytic value noise + 2D derivatives (3x-5x faster than finite-difference Fbm3!)
+            float3 ValueNoiseGrad(float2 p)
             {
                 float2 i = floor(p);
                 float2 f = frac(p);
-                f = f * f * (3.0 - 2.0 * f);
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float2 du = 6.0 * f * (1.0 - f);
                 float a = Hash21(i);
                 float b = Hash21(i + float2(1.0, 0.0));
                 float c = Hash21(i + float2(0.0, 1.0));
                 float d = Hash21(i + float2(1.0, 1.0));
-                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+                float k1 = b - a;
+                float k2 = c - a;
+                float k3 = a - b - c + d;
+                float val = a + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+                float2 grad = du * float2(k1 + k3 * u.y, k2 + k3 * u.x);
+                return float3(val, grad.x, grad.y);
             }
 
-            float Fbm3(float2 p)
+            float3 SeamMaskGrad(float2 p)
             {
-                float v = 0.0;
-                float a = 0.5;
-                v += a * ValueNoise(p); p = p * 2.03 + 17.3; a *= 0.5;
-                v += a * ValueNoise(p); p = p * 2.05 + 31.7; a *= 0.5;
-                v += a * ValueNoise(p);
-                return v;
-            }
-
-            float SeamMask(float2 p)
-            {
-                float2 g = abs(frac(p) - 0.5);
-                float edge = max(g.x, g.y);
-                return smoothstep(0.478, 0.496, edge);
+                float2 s = frac(p) - 0.5;
+                float2 g = abs(s);
+                float sx = smoothstep(0.474, 0.495, g.x);
+                float sy = smoothstep(0.474, 0.495, g.y);
+                float mask = max(sx, sy);
+                float2 grad = float2(sx * sign(s.x), sy * sign(s.y)) * 1.4;
+                return float3(mask, grad.x, grad.y);
             }
 
             Varyings vert(Attributes IN)
             {
                 Varyings o;
+                UNITY_SETUP_INSTANCE_ID(IN);
+                UNITY_TRANSFER_INSTANCE_ID(IN, o);
                 VertexPositionInputs pos = GetVertexPositionInputs(IN.positionOS.xyz);
                 VertexNormalInputs nrm = GetVertexNormalInputs(IN.normalOS);
                 o.positionCS = pos.positionCS;
@@ -114,48 +125,69 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
 
             half4 frag(Varyings IN) : SV_Target
             {
+                UNITY_SETUP_INSTANCE_ID(IN);
                 float3 nWS = normalize(IN.normalWS);
                 float3 absN = abs(nWS);
                 float3 posWS = IN.positionWS;
+                float3 toCam = _WorldSpaceCameraPos - posWS;
+                float viewDist = length(toCam);
+                float3 viewDirWS = toCam / max(viewDist, 0.0001);
 
-                // Seamless world-space dominant-axis planar projection (zero UV stretching on any cube or ramp!)
+                // Seamless world-space dominant-axis planar projection
                 float2 uv = absN.y >= max(absN.x, absN.z) ? posWS.xz :
                             (absN.x >= absN.z ? posWS.zy : posWS.xy);
 
-                float macro = Fbm3(uv * _MacroScale);
-                float grain = Fbm3(uv * _GrainScale);
-                float fine = ValueNoise(uv * (_GrainScale * 4.5));
-                float seam = SeamMask(uv * _PanelScale) * _SeamStrength;
+                // 3 analytic octaves total (~12 hashes instead of 60 hashes per pixel!)
+                float3 macro1 = ValueNoiseGrad(uv * _MacroScale);
+                float3 macro2 = ValueNoiseGrad(uv * (_MacroScale * 2.13) + float2(17.3, 9.1));
+                float macro = macro1.x * 0.68 + macro2.x * 0.32;
 
-                // Subtle height-based ground grime on vertical walls/pillars
-                float wallWear = (1.0 - absN.y) * saturate(1.0 - abs(posWS.y) * 0.25) * 0.28;
+                float3 grain = ValueNoiseGrad(uv * _GrainScale);
+                float3 seamRes = SeamMaskGrad(uv * _PanelScale);
+                float seam = seamRes.x * _SeamStrength;
 
-                // Albedo with macro weathering, smooth surface grit, and panel seams
-                float wearMask = saturate(macro * 0.78 + grain * 0.22 + wallWear);
-                half3 albedo = lerp(_BaseColor.rgb, _AltColor.rgb, wearMask);
-                albedo *= (0.93 + fine * 0.11);
-                albedo *= (1.0 - seam * 0.36);
+                // Subtle height-based ground splash grime on vertical walls/columns
+                float wallWear = (1.0 - absN.y) * (1.0 - smoothstep(0.0, 4.0, abs(posWS.y))) * 0.32;
 
-                // Physically grounded roughness/metallic breakup (eliminates uniform plastic specular!)
-                half patchGloss = smoothstep(0.42, 0.74, 1.0 - macro) * _SmoothnessVar;
-                half smoothness = saturate(_Smoothness + patchGloss - grain * 0.12 - seam * 0.22);
-                half metallic = saturate(_Metallic * (1.0 - wearMask * 0.40));
+                // Rain-damp puddles on upward-facing industrial ground & roads (breaks up large open surfaces with cold-night reflections!)
+                half puddle = 0.0;
+                if (_PuddleAmount > 0.001 && absN.y > 0.72)
+                {
+                    float puddleNoise = macro1.x * 0.75 + macro2.x * 0.25;
+                    float thresh = 1.0 - _PuddleAmount * 0.55;
+                    puddle = (half)(smoothstep(thresh - 0.08, thresh + 0.06, puddleNoise) * smoothstep(0.72, 0.92, absN.y));
+                    puddle *= (half)(1.0 - seam * 0.85);
+                }
 
-                // Derivative-free analytic world-space normal perturbation (softened to avoid close-up pixel noise)
-                float eps = 0.09;
-                float hC = grain * 0.85 + fine * 0.15 - seam * 0.50;
-                float hX = Fbm3((uv + float2(eps, 0.0)) * _GrainScale) * 0.85 + ValueNoise((uv + float2(eps, 0.0)) * (_GrainScale * 4.5)) * 0.15 - SeamMask((uv + float2(eps, 0.0)) * _PanelScale) * _SeamStrength * 0.50;
-                float hY = Fbm3((uv + float2(0.0, eps)) * _GrainScale) * 0.85 + ValueNoise((uv + float2(0.0, eps)) * (_GrainScale * 4.5)) * 0.15 - SeamMask((uv + float2(0.0, eps)) * _PanelScale) * _SeamStrength * 0.50;
-                float2 dH = float2(hC - hX, hC - hY) * (_BumpStrength * 1.25);
+                // Albedo with macro grime, aggregate grit, chamfered seams & wet puddle darkening
+                float wearMask = saturate(macro * 0.76 + grain.x * 0.24 + wallWear);
+                half3 albedo = lerp(_BaseColor.rgb, _AltColor.rgb, (half)wearMask);
+                albedo *= (half)(0.92 + grain.x * 0.14);
+                albedo *= (half)(1.0 - seam * 0.42);
+                // Wet asphalt / puddles absorb diffuse light and sharpen specular reflections
+                albedo *= lerp((half)1.0, (half)0.64, puddle);
 
-                float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) :
-                                (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) : float3(dH.x, dH.y, 0.0));
-                float3 finalNormalWS = normalize(nWS + bumpWS);
+                // Physically grounded roughness/metallic breakup + smooth water mirror inside puddles
+                half patchGloss = (half)smoothstep(0.40, 0.74, 1.0 - macro) * _SmoothnessVar;
+                half drySmoothness = saturate(_Smoothness + patchGloss - (half)grain.x * 0.12 - (half)seam * 0.24);
+                half smoothness = lerp(drySmoothness, (half)0.88, puddle);
+                half metallic = saturate(_Metallic * (1.0 - (half)wearMask * 0.40) * (1.0 - puddle * 0.5));
+
+                // Distance-faded analytic micro-normal perturbation (zero floor shimmer/crawling in motion!)
+                float detailFade = 1.0 - smoothstep(14.0, 42.0, viewDist);
+                float2 dH = (grain.yz * 0.62 + macro2.yz * 0.38 - seamRes.yz * _SeamStrength * 0.55) * (_BumpStrength * 0.55 * detailFade);
+                // Calm rain puddles flatten micro-normal into mirror-like water plane
+                dH *= (1.0 - puddle * 0.94);
+
+                float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) * (nWS.y >= 0.0 ? 1.0 : -1.0) :
+                                (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) * (nWS.x >= 0.0 ? 1.0 : -1.0) :
+                                 float3(dH.x, dH.y, 0.0) * (nWS.z >= 0.0 ? 1.0 : -1.0));
+                float3 finalNormalWS = normalize(nWS - bumpWS);
 
                 InputData inputData = (InputData)0;
                 inputData.positionWS = posWS;
                 inputData.normalWS = finalNormalWS;
-                inputData.viewDirectionWS = GetWorldSpaceNormalizeViewDir(posWS);
+                inputData.viewDirectionWS = viewDirWS;
                 inputData.shadowCoord = TransformWorldToShadowCoord(posWS);
                 inputData.fogCoord = InitializeInputDataFog(float4(posWS, 1.0), IN.fogFactor);
                 inputData.bakedGI = SampleSH(finalNormalWS);
@@ -167,7 +199,7 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 surfaceData.metallic = metallic;
                 surfaceData.specular = half3(0.0, 0.0, 0.0);
                 surfaceData.smoothness = smoothness;
-                surfaceData.occlusion = saturate(1.0 - seam * 0.35 - wallWear * 0.3);
+                surfaceData.occlusion = saturate(1.0 - (half)seam * 0.36 - (half)wallWear * 0.30);
                 surfaceData.emission = half3(0.0, 0.0, 0.0);
                 surfaceData.alpha = 1.0;
 
@@ -187,7 +219,8 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
             HLSLPROGRAM
             #pragma vertex ShadowPassVertex
             #pragma fragment ShadowPassFragment
-            #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
+            #pragma multi_compile_instancing
+            #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #include "Packages/com.unity.render-pipelines.universal/Shaders/ShadowCasterPass.hlsl"
             ENDHLSL
         }
@@ -201,7 +234,7 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
             HLSLPROGRAM
             #pragma vertex DepthOnlyVertex
             #pragma fragment DepthOnlyFragment
-            #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
+            #pragma multi_compile_instancing
             #include "Packages/com.unity.render-pipelines.universal/Shaders/DepthOnlyPass.hlsl"
             ENDHLSL
         }
@@ -215,7 +248,8 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
             HLSLPROGRAM
             #pragma vertex DepthNormalsVertex
             #pragma fragment DepthNormalsFragment
-            #include "Packages/com.unity.render-pipelines.universal/Shaders/LitInput.hlsl"
+            #pragma multi_compile_instancing
+            #pragma multi_compile_fragment _ _GBUFFER_NORMALS_OCT
             #include "Packages/com.unity.render-pipelines.universal/Shaders/DepthNormalsPass.hlsl"
             ENDHLSL
         }
