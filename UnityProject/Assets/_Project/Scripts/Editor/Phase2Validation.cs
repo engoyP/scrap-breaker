@@ -21,8 +21,8 @@ namespace ScrapBreaker
             var boot = UnityEngine.Object.FindFirstObjectByType<Phase2RuntimeBootstrap>();
             Check(!EditorApplication.isPlayingOrWillChangePlaymode && boot != null,
                 "open Phase2_Proto scene in Edit Mode");
-            Check(boot.authoredTemplate != null && boot.authoredTemplate.Count == 20,
-                "authoredTemplate count (expected 20 parts)");
+            Check(boot.authoredTemplate != null && boot.authoredTemplate.Count >= 50,
+                "authoredTemplate count (expected 50+ high-density parts)");
             Check(boot.partTransforms != null && boot.partTransforms.Length == boot.authoredTemplate.Count,
                 "partTransforms count matches authoredTemplate");
 

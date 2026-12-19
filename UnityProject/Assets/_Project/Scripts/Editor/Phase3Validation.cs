@@ -53,8 +53,8 @@ namespace ScrapBreaker
                   b.hubTransform.GetComponent<Collider>() && b.unloadPlatformTransform.GetComponent<Collider>() &&
                   sparksRenderer && sparksRenderer.sharedMaterial,
                 "hub, unload deck and hit sparks");
-            Check(b.state != null && b.authoredTemplate != null && b.authoredTemplate.Count >= 120,
-                "initial state and 120+ authored parts");
+            Check(b.state != null && b.authoredTemplate != null && b.authoredTemplate.Count >= 400,
+                "initial state and 400+ high-density authored parts");
             CheckModels(b);
             CheckAudio(b);
             CheckLayout(b);
@@ -72,10 +72,12 @@ namespace ScrapBreaker
                 Check(ids != null && ids.Length == 3 && new HashSet<int>(ids).SetEquals(fresh.titan.GetGroupIds(g)),
                     $"authored Titan group {g} vs. runtime");
             }
-            long margin = CheckProgression(fresh.parts);
+            CheckScatter(fresh.parts);
+            long margin = CheckProgression(fresh.parts, out long revenue);
             CheckRecovery(b, fresh);
             Debug.Log($"Phase 3 passed. 260 m world, 16 chunks, {fresh.parts.Count} parts, 32 models, " +
-                $"audio routes, new game and atomic recovery. T1–T5 base sales cover Lv.8 with ${margin:N0} left.");
+                $"8 clear ramps, scatter, audio routes, new game and atomic recovery. " +
+                $"T1–T5 base sales ${revenue:N0} cover Lv.8 with ${margin:N0} left.");
         }
 
         static void CheckLayout(Phase3RuntimeBootstrap b)
@@ -125,6 +127,7 @@ namespace ScrapBreaker
                 Check(collider && collider.enabled && !collider.isTrigger && mesh && mesh.sharedMesh &&
                       renderer && renderer.sharedMaterial, $"part {p.id} hitbox, mesh and material");
                 Check(p.zoneId >= 1 && p.zoneId <= 6 && p.requiredToolLevel >= 1 && p.requiredToolLevel <= 8 &&
+                      (p.zoneId == 6 || p.requiredToolLevel < 8) &&
                       p.maxHp > 0 && p.pieces >= 3 && p.unitPrice > 0 && p.unitPrice <= 10000 &&
                       p.pickupKind >= 0 && p.pickupKind < b.loosePickupPrefabs.Length,
                     $"part {p.id} zone, hardness, HP or payout");
@@ -144,7 +147,8 @@ namespace ScrapBreaker
             for (int i = 0; i < 4; i++) Check(groups[i] == 3, $"three armor parts in Titan group {i}");
             Check(cores == 1, "exactly one Titan core");
 
-            // Verify all major driving ramps have unobstructed 3m vehicle clearance along their centerline.
+            // Check the actual inclined surface AND the full vehicle corridor. Sparse point
+            // samples alone miss short piles between probes, especially on the long pit ramp.
             var ramps = new (string name, Vector3 a, Vector3 b)[]
             {
                 ("Pit_MainDriveRamp", new Vector3(65f, 0f, 56f), new Vector3(65f, -8f, 90f)),
@@ -156,19 +160,29 @@ namespace ScrapBreaker
                 ("T6_RampWest", new Vector3(-41f, 0f, 14f), new Vector3(-27f, 2.5f, 14f)),
                 ("T6_RampEast", new Vector3(41f, 0f, 14f), new Vector3(27f, 2.5f, 14f))
             };
-            var buffer = new Collider[16];
+            var buffer = new Collider[1];
             foreach (var r in ramps)
             {
-                for (int s = 0; s <= 4; s++)
+                Vector3 axis = r.b - r.a;
+                Vector3 mid = (r.a + r.b)*.5f;
+                Quaternion slope = Quaternion.LookRotation(axis,Vector3.up);
+                Check(physics.Raycast(mid + Vector3.up*2,Vector3.down,out RaycastHit center,3,
+                    1 << GroundLayer,QueryTriggerInteraction.Ignore) && center.collider.name == r.name,
+                    $"missing drive surface {r.name}");
+                int steps = Mathf.CeilToInt(axis.magnitude);
+                for (int s = 0; s <= steps; s++)
                 {
-                    Vector3 sample = Vector3.Lerp(r.a, r.b, s / 4f);
-                    Check(physics.Raycast(sample + Vector3.up * 2f, Vector3.down, out RaycastHit hit, 5f,
-                        1 << GroundLayer, QueryTriggerInteraction.Ignore) && hit.normal.y >= 0.7f,
-                        $"ramp surface missing at {r.name} step {s}");
-                    int n = physics.OverlapBox(hit.point + Vector3.up * 1.85f, new Vector3(1.6f, 1.2f, 1.6f),
-                        buffer, Quaternion.identity, ~(1 << GroundLayer), QueryTriggerInteraction.Ignore);
-                    Check(n == 0, $"obstacle on {r.name} step {s}" + (n > 0 ? " (" + buffer[0].name + ")" : ""));
+                    Vector3 sample = Vector3.Lerp(r.a,r.b,(float)s/steps);
+                    var ray = new Ray(sample + Vector3.up*2,Vector3.down);
+                    Check(center.collider.Raycast(ray,out RaycastHit hit,3) &&
+                          Mathf.Abs(hit.point.y-sample.y) < .05f && hit.normal.y >= .7f,
+                        $"ramp height or slope at {r.name} step {s}/{steps}");
                 }
+                // Lower face sits 40 cm above the deck, clearing the overlapping road lip.
+                // Include layer 9 so a misplaced retaining wall cannot pass as a road.
+                int n = physics.OverlapBox(mid + Vector3.up*1.9f,new Vector3(1.6f,1.5f,axis.magnitude*.5f),
+                    buffer,slope,Physics.AllLayers,QueryTriggerInteraction.Ignore);
+                Check(n == 0, $"obstacle on {r.name}" + (n > 0 ? " (" + buffer[0].name + ")" : ""));
             }
         }
 
@@ -257,29 +271,78 @@ namespace ScrapBreaker
                 b.sfxBlackHoleCollapse, b.sfxDroneHum, b.sfxDroneDeliver, b.sfxTitanPartDown, b.sfxTitanCoreUnlock);
         }
 
-        static long CheckProgression(List<Phase3PartState> parts)
+        static void CheckScatter(List<Phase3PartState> parts)
+        {
+            var run = new Phase3SaveSnapshot();
+            // Cover a one-shot break and every possible remainder after HP thresholds.
+            foreach (var p in parts)
+            for (int paid = 0; paid <= 3; paid++)
+            {
+                int count = p.pieces - paid;
+                int first = run.nextPileId;
+                int batch = run.nextBatchId;
+                Phase3RuntimeBootstrap.AppendLooseDrops(run,p,count,true);
+                int expected = count <= 1 ? count : count < 5 ? 2 : count < 12 ? 3 : 4;
+                Check(run.groundPiles.Count == expected, $"scatter count for part {p.id}, paid {paid}");
+                long value = 0, refined = 0;
+                int raw = 0;
+                for (int i = 0; i < run.groundPiles.Count; i++)
+                {
+                    var pile = run.groundPiles[i];
+                    Check(pile.Valid && pile.pileId == first++ && pile.visualKind == p.pickupKind &&
+                          pile.stock.TotalRefinedBaseValue == (i == 0 ? p.unitPrice : 0) &&
+                          Mathf.Abs(pile.position.x) <= 128.5f && Mathf.Abs(pile.position.z) <= 128.5f,
+                        $"invalid pile for part {p.id}");
+                    for (int j = 0; j < i; j++)
+                        Check(Vec3.SqrDistance(pile.position,run.groundPiles[j].position) > .01f,
+                            $"overlapping scatter for part {p.id}");
+                    foreach (var item in pile.stock.batches)
+                        Check(!item.isCompressed && item.batchId == batch++ && item.items[0].unitBasePrice == p.unitPrice,
+                            $"scatter batch for part {p.id}");
+                    raw += pile.stock.TotalRawCount;
+                    value += pile.stock.TotalBaseValue;
+                    refined += pile.stock.TotalRefinedBaseValue;
+                }
+                Check(raw == count && value == (long)count*p.unitPrice && refined == (count > 0 ? p.unitPrice : 0) &&
+                      first == run.nextPileId && batch == run.nextBatchId, $"scatter conservation for part {p.id}");
+                run.groundPiles.Clear();
+            }
+        }
+
+        static long CheckProgression(List<Phase3PartState> parts,out long revenue)
         {
             // Harvest each eligible part once, at its own hardness. No grants, T6, perks or gadgets.
-            var economy = new Phase3Economy();
-            int batchId = 1;
+            var run = new Phase3SaveSnapshot();
+            var economy = run.economy;
+            long expectedBase = 0;
+            int expectedRaw = 0;
             for (int level = 1; level < 8; level++)
             {
                 foreach (var p in parts)
                 {
-                    if (p.requiredToolLevel != level || p.zoneId > 5 || p.isLocked) continue;
-                    for (int left = p.pieces; left > 0;)
+                    if (p.zoneId > 5 || p.requiredToolLevel != level) continue;
+                    Check(!p.isLocked && !p.isTitanPart && !p.isTitanCore, $"inaccessible T1–T5 part {p.id}");
+                    expectedBase += (long)p.pieces*p.unitPrice;
+                    expectedRaw += p.pieces;
+                    Phase3RuntimeBootstrap.AppendLooseDrops(run,p,p.pieces,false);
+                    foreach (var pile in run.groundPiles)
                     {
-                        int count = Math.Min(left, economy.BagCapacity);
-                        economy.bag.batches.Add(ScrapBatch.CreateLoose(batchId++, count, p.unitPrice, false));
-                        Check(economy.SellInventory(economy.bag) == count, $"base sale of part {p.id}");
-                        left -= count;
+                        while (pile.stock.TotalRawCount > 0)
+                        {
+                            int count = BatchTransferService.TryTransfer(pile.stock,economy.bag,ref run.nextBatchId);
+                            Check(count > 0 && economy.SellInventory(economy.bag) == count, $"base sale of part {p.id}");
+                        }
                     }
+                    run.groundPiles.Clear();
                 }
+                Check(economy.soldRawCount == expectedRaw && economy.soldBaseValue == expectedBase &&
+                      economy.soldBonusValue == 0, $"raw pieces or price changed before Lv.{level+1}");
                 long shortfall = Phase3Catalog.Tools[level].price - economy.wallet;
                 Check(economy.BuyNextTool(), $"Lv.{level} to Lv.{level + 1} needs another ${shortfall:N0}");
             }
             Check(economy.highestToolLevel == 8 && economy.soldBonusValue == 0 &&
                   economy.wallet + economy.spentTotal == economy.soldBaseValue, "Lv.8 unmodified base proceeds");
+            revenue = economy.soldBaseValue;
             return economy.wallet;
         }
 

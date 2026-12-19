@@ -26,6 +26,7 @@ static class Phase3Rules
             ToolsAndShop();
             Vehicles();
             Titan();
+            Scatter();
             World();
             Perks();
             SaveAndRecovery();
@@ -258,6 +259,13 @@ static class Phase3Rules
         Check(!s.Validate(template), "dead core cannot be saved without victory");
         s.victory = true;
         Check(s.Validate(template) && Math.Abs(s.ComputeClearRatio() - 13f / 15) < 0.0001f, "valid victory with scrap left");
+        var restored = Decode(Encode(s));
+        restored.titan.Bind(restored.parts);
+        Check(restored.Validate(template) && restored.titan.coreDestroyed && restored.titan.TotalRemainingArmorParts == 0,
+              "victory retains all four cleared groups and destroyed core after reload");
+        int paidBefore = restored.economy.bag.TotalRawCount;
+        Check(restored.parts[12].ApplyHit(8,100,DamageType.Quantum,DamageSourceKind.QuantumHandheld,true) == 0 &&
+              restored.economy.bag.TotalRawCount == paidBefore, "destroyed core cannot pay twice after reload");
 
         var low = Part(1, 1);
         var high = Part(2, 1);
@@ -270,6 +278,79 @@ static class Phase3Rules
             80, false, null, results, out advanced, out unlocked);
         Check(results.Count == 2 && high.hp == 36 && low.hp == 84 && hits[0].part == low,
               "duplicate primary and weakpoint share one post-multiplier parent budget");
+    }
+
+    // The framework runner links Core only. Exercise the same bag, save and sale invariants
+    // using fixed drop distributions. The editor audits the runtime splitter for every part.
+    static void Scatter()
+    {
+        int[][] distributions = {
+            new[] {1}, new[] {1,1}, new[] {2,2}, new[] {1,2,2}, new[] {3,4,4},
+            new[] {3,3,3,3}, new[] {3,3,3,4}, new[] {10,10,11,11}, new[] {25,25,25,25}
+        };
+        foreach (int[] shares in distributions)
+        foreach (bool refine in new[] {false,true})
+        {
+            int raw = 0;
+            foreach (int n in shares) raw += n;
+            const int price = 619; // Check rounding on a single refined unit, even across multiple sales.
+            long baseValue = (long)raw*price;
+            var s = Fresh();
+            var template = Fresh().parts;
+            var p = s.parts[13];
+            // Pay 75/50/25% first. A one-piece remainder is a real four-piece starter crate.
+            p.pieces = template[13].pieces = raw+3;
+            p.unitPrice = template[13].unitPrice = price;
+            int prior = p.ApplyHit(1,75,DamageType.Blunt,DamageSourceKind.ToolNormal,false);
+            Check(prior == 3 && p.paidMask == 7, "all three threshold pieces paid before scatter " + raw);
+            s.economy.bag.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++,prior,price,false));
+            Check(s.economy.SellInventory(s.economy.bag) == prior && s.Validate(template), "partial sale " + raw);
+            int dropped = p.ApplyHit(1,100,DamageType.Blunt,DamageSourceKind.ToolNormal,false);
+            Check(dropped == raw && p.paidMask == 15 &&
+                  p.ApplyHit(1,100,DamageType.Blunt,DamageSourceKind.ToolNormal,false) == 0,
+                  "break pays only the remainder once, count " + raw);
+
+            var source = new BatchInventory(raw);
+            if (refine) source.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++,1,price,true));
+            int normal = dropped - (refine ? 1 : 0);
+            if (normal > 0) source.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++,normal,price,false));
+            int groundRaw = 0;
+            long groundValue = 0, groundRefined = 0;
+            for (int i = 0; i < shares.Length; i++)
+            {
+                double angle = s.nextPileId*2.399963;
+                float radius = shares.Length == 1 ? 0 : .72f+.34f*(i%3);
+                var pile = new GroundPile2 {
+                    pileId = s.nextPileId++, visualKind = p.pickupKind,
+                    position = new Vec3(p.position.x + (float)Math.Cos(angle)*radius,p.position.y,
+                                        p.position.z + (float)Math.Sin(angle)*radius)
+                };
+                int moved = BatchTransferService.TryTransfer(source,pile.stock,ref s.nextBatchId,shares[i]);
+                Check(moved == shares[i] && pile.Valid && pile.stock.TotalRefinedBaseValue == (refine && i == 0 ? price : 0),
+                      "only first nugget may contain exactly one refined piece " + raw + "/" + i);
+                groundRaw += pile.stock.TotalRawCount;
+                groundValue += pile.stock.TotalBaseValue;
+                groundRefined += pile.stock.TotalRefinedBaseValue;
+                s.groundPiles.Add(pile);
+            }
+            Check(source.TotalRawCount == 0 && groundRaw == dropped && groundValue == baseValue &&
+                  groundRefined == (refine ? price : 0) && s.Validate(template), "scatter conservation " + raw);
+            s = Decode(Encode(s));
+            Check(s.Validate(template) && s.groundPiles.Count == shares.Length, "scatter save/reload " + raw);
+            var e = s.economy;
+            while (s.groundPiles.Count > 0)
+            {
+                int bag, car, drones;
+                int moved = HaulerDroneService.RunSameFrameCollection(p.position,2,e.bag,false,Hub,0,null,null,
+                    s.groundPiles,Hub,ref s.nextBatchId,out bag,out car,out drones);
+                Check(moved > 0 && moved == bag && car == 0 && drones == 0 && s.Validate(template),
+                      "pickup or partial pile transfer " + raw);
+                Check(e.SellInventory(e.bag) == moved && s.Validate(template), "scatter sale " + raw);
+            }
+            long total = baseValue + (long)prior*price;
+            Check(e.soldRawCount == p.pieces && e.soldBaseValue == total && e.soldBonusValue == groundRefined/4 &&
+                  e.wallet == total + groundRefined/4, "refined bonus credited once across all sales " + raw);
+        }
     }
 
     static void World()
@@ -338,6 +419,14 @@ static class Phase3Rules
         bool cs, ch, csp;
         Check(p.ReplayHistory(out cs, out ch, out csp) && cs && ch && !csp, "full perk history replay");
         Check(p.WasPerkChosen(15) && p.WasPerkChosen(16) && !p.WasPerkChosen(17), "one-shot perk provenance");
+        var history = Decode(Encode(new Phase3SaveSnapshot { perks = p })).perks;
+        Check(history.ReplayHistory(out cs,out ch,out csp) && cs && ch && !csp, "15 drafts survive reload");
+        history.chosenSlotHistory[14] = 2;
+        Check(!history.ReplayHistory(out cs,out ch,out csp), "changed fallback slot cannot explain existing hit bonus");
+        history.oneShotNextHitBonus = false;
+        Check(history.ReplayHistory(out cs,out ch,out csp) && cs && !ch && csp, "sprint fallback provenance");
+        history.chosenSlotHistory[0] = 3;
+        Check(!history.ReplayHistory(out cs,out ch,out csp), "invalid opening draft slot rejected");
         // Verify P1-01 perk effects (cargo +20%, singularity isolated from global pickup) & P2-03 int.MinValue seed safety.
         var minSeedPerk = new Phase3PerkState { seed = int.MinValue };
         minSeedPerk.EvaluateMilestones(true, 0.20f);

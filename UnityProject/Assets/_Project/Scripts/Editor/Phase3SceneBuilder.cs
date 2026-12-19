@@ -116,13 +116,15 @@ namespace ScrapBreaker
                 vehicleTransforms[i] = vGo.transform;
             }
 
-            // 6. Build Dramatic Architectural Landmarks for All 6 Zones
+            // 6. Build Dramatic Architectural Landmarks for All 6 Zones + Jackpot Vein Sightline Beacons & Ambient Motes
             BuildZoneArchitecture_T1Yard(worldStatic);
             BuildZoneArchitecture_T2Garage(worldStatic);
             BuildZoneArchitecture_T3SteelMill(worldStatic);
             BuildZoneArchitecture_T4Shipyard(worldStatic);
             BuildZoneArchitecture_T5EnergyPit(worldStatic);
             BuildZoneArchitecture_T6TitanPlaza(worldStatic);
+            BuildJackpotVeinBeacons(worldStatic);
+            BuildAmbientMotes(worldStatic);
 
             // 7. Player Operator & Helmet Camera (with MasterCeiling & Post-Processing)
             var operatorObj = new GameObject("Operator").AddComponent<FirstPersonController>();
@@ -152,10 +154,11 @@ namespace ScrapBreaker
             boot.hitSparks = BuildHitSparks();
             ConfigureAudio(boot);
 
-            // 9. Populate 126 Authored Scrap Parts across T1..T6 with verified zero-perk Act budget closure!
+            // 9. Populate 453 High-Density Clustered Scrap Parts across T1..T6 (3.6x denser "Scrap Vein" layout + verified zero-perk Act closure!)
             var partTransforms = new List<Transform>();
             var template = new List<Phase3PartState>();
             int nextId = 1;
+            int nextParentId = 1000;
 
             int SpawnPart(
                 GameObject prefab, Vector3 pos, float yaw, float scale,
@@ -185,95 +188,195 @@ namespace ScrapBreaker
                 return myId;
             }
 
-            // --- T1 Light Yard (18 parts, all Lv.1, total base = $924; starter pair = 12 pcs / $60) ---
-            SpawnPart(cratePrefab, new Vector3(-1.4f, 0f, -76f), 4f, 1.05f, 1001, 1, 1, 50, 6, 5, 0, "起步木箱 A", -1, false, false, false, true);
-            SpawnPart(cratePrefab, new Vector3(1.4f, 0f, -76f), -6f, 1.05f, 1002, 1, 1, 50, 6, 5, 0, "起步木箱 B", -1, false, false, false, true);
-            Vector3[] t1Spots =
+            // Deterministic golden-angle multi-prop cluster spawner ("Scrap Vein" density pattern with optional 2nd-tier vertical stack)
+            void SpawnCluster(
+                Vector3 center, int count, float radius, float baseScale,
+                int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
+                GameObject[] prefabs, string[] labels, bool[] woodFlags, bool allowStack = false)
             {
-                new Vector3(-16f, 0f, -70f), new Vector3(-22f, 0f, -64f), new Vector3(-28f, 0f, -56f), new Vector3(-14f, 0f, -54f),
-                new Vector3(-36f, 0f, -66f), new Vector3(-44f, 0f, -52f), new Vector3(-10f, 0f, -44f), new Vector3(-24f, 0f, -42f),
-                new Vector3(16f, 0f, -70f),  new Vector3(24f, 0f, -64f),  new Vector3(32f, 0f, -58f),  new Vector3(14f, 0f, -52f),
-                new Vector3(40f, 0f, -66f),  new Vector3(48f, 0f, -52f),  new Vector3(12f, 0f, -42f),  new Vector3(28f, 0f, -44f)
-            };
-            GameObject[] t1Prefabs = { cratePrefab, tirePrefab, drumPrefab };
-            string[] t1Labels = { "工业木箱", "废弃轮胎堆", "锈蚀铁皮桶" };
-            for (int i = 0; i < t1Spots.Length; i++)
-            {
-                int k = i % 3;
-                SpawnPart(t1Prefabs[k], t1Spots[i], i * 27f, 1.08f, 1010 + i, 1, 1, 65 + k * 20, 6, 9, 0, t1Labels[k], -1, false, false, false, k == 0);
+                int clusterParent = nextParentId++;
+                for (int k = 0; k < count; k++)
+                {
+                    Vector3 pos = center;
+                    if (k > 0)
+                    {
+                        float angle = (clusterParent * 1.618f + (k - 1) * (Mathf.PI * 2f / Mathf.Max(1, count - 1)));
+                        float r = radius * (0.82f + 0.18f * ((k + clusterParent) % 2));
+                        pos.x = Mathf.Clamp(center.x + Mathf.Cos(angle) * r, -126f, 126f);
+                        pos.z = Mathf.Clamp(center.z + Mathf.Sin(angle) * r, -126f, 126f);
+                    }
+                    int pIdx = (clusterParent + k) % prefabs.Length;
+                    float yaw = ((clusterParent * 37 + k * 63) % 360);
+                    float sc = baseScale * (k == 0 ? 1.06f : 0.94f + 0.08f * (k % 2));
+                    SpawnPart(prefabs[pIdx], pos, yaw, sc, clusterParent, zoneId, reqLvl,
+                        hp, pieces, unitPrice, kind, labels[pIdx], -1, false, false, false, woodFlags[pIdx]);
+                }
+                if (allowStack)
+                {
+                    int topIdx = (clusterParent + count) % prefabs.Length;
+                    Vector3 stackPos = new Vector3(center.x, center.y + 1.08f * baseScale, center.z);
+                    float yaw = ((clusterParent * 53 + 27) % 360);
+                    SpawnPart(prefabs[topIdx], stackPos, yaw, baseScale * 0.88f, clusterParent, zoneId, reqLvl,
+                        hp, pieces, unitPrice, kind, "堆叠·" + labels[topIdx], -1, false, false, false, woodFlags[topIdx]);
+                }
             }
 
-            // --- T2 Auto Garage (West: 15 parts, all Lv.2, total base = $6,760) ---
+            GameObject[] t1Prefabs = { cratePrefab, tirePrefab, drumPrefab };
+            string[] t1Labels = { "工业木箱", "废弃轮胎堆", "锈蚀铁皮桶" };
+            bool[] t1Wood = { true, false, false };
+
+            // --- T1 Light Yard (90 parts, all Lv.1, total base = $2,220; dense Hub gate starter + roadside breadcrumbs + 15 yard islands) ---
+            SpawnPart(cratePrefab, new Vector3(-1.8f, 0f, -76f), 6f, 1.05f, 1001, 1, 1, 40, 4, 5, 0, "起步木箱 A", -1, false, false, false, true);
+            SpawnPart(cratePrefab, new Vector3(1.8f, 0f, -76f), -8f, 1.05f, 1002, 1, 1, 40, 4, 5, 0, "起步木箱 B", -1, false, false, false, true);
+            SpawnPart(drumPrefab, new Vector3(-3.8f, 0f, -74.5f), 22f, 1.02f, 1003, 1, 1, 45, 4, 5, 0, "起步铁桶 A", -1, false, false, false, false);
+            SpawnPart(drumPrefab, new Vector3(3.8f, 0f, -74.5f), -18f, 1.02f, 1004, 1, 1, 45, 4, 5, 0, "起步铁桶 B", -1, false, false, false, false);
+            SpawnPart(tirePrefab, new Vector3(-2.6f, 0f, -72.2f), 40f, 1.0f, 1005, 1, 1, 45, 4, 5, 0, "起步轮胎堆 A", -1, false, false, false, false);
+            SpawnPart(tirePrefab, new Vector3(2.6f, 0f, -72.2f), -35f, 1.0f, 1006, 1, 1, 45, 4, 5, 0, "起步轮胎堆 B", -1, false, false, false, false);
+
+            // Roadside breadcrumb clusters along Central South Highway (8 clusters x 3 = 24 parts)
+            Vector3[] t1Roadside =
+            {
+                new Vector3(-9.5f, 0f, -68f), new Vector3(9.5f, 0f, -68f),
+                new Vector3(-9.5f, 0f, -58f), new Vector3(9.5f, 0f, -58f),
+                new Vector3(-9.5f, 0f, -48f), new Vector3(9.5f, 0f, -48f),
+                new Vector3(-9.5f, 0f, -38f), new Vector3(9.5f, 0f, -38f)
+            };
+            for (int i = 0; i < t1Roadside.Length; i++)
+                SpawnCluster(t1Roadside[i], 3, 2.0f, 1.04f, 1, 1, 52, 5, 5, 0, t1Prefabs, t1Labels, t1Wood);
+
+            // 15 T1 Yard Salvage Islands across South-West & South-East (15 clusters x 4 = 60 parts)
+            Vector3[] t1Islands =
+            {
+                new Vector3(-19f, 0f, -67f), new Vector3(-29f, 0f, -58f), new Vector3(-20f, 0f, -46f),
+                new Vector3(-40f, 0f, -66f), new Vector3(-42f, 0f, -48f), new Vector3(-62f, 0f, -58f),
+                new Vector3(-82f, 0f, -56f), new Vector3(-102f, 0f, -58f),
+                new Vector3(19f, 0f, -67f),  new Vector3(31f, 0f, -58f),  new Vector3(22f, 0f, -46f),
+                new Vector3(44f, 0f, -66f),  new Vector3(64f, 0f, -58f),  new Vector3(84f, 0f, -56f),
+                new Vector3(104f, 0f, -58f)
+            };
+            for (int i = 0; i < t1Islands.Length; i++)
+                SpawnCluster(t1Islands[i], 4, 2.5f, 1.08f, 1, 1, 58, 5, 5, 0, t1Prefabs, t1Labels, t1Wood, true);
+
+            // --- T2 Auto Garage (West: 78 parts, all Lv.2, total base = $12,400) ---
+            // 10 Car Wrecks inside the 2 carport bays, each surrounded by 3 tight scrap props (40 parts)
             for (int i = 0; i < 10; i++)
             {
                 float x = i < 5 ? -56f - i * 12f : -58f - (i - 5) * 12f;
                 float z = i < 5 ? -14f : 18f;
-                SpawnPart(carPrefab, new Vector3(x, 0f, z), (i % 2 == 0 ? 6f : 174f), 1.08f, 2000 + i, 2, 2, 420, 14, 32, 1, "报废轿车");
+                Vector3 cPos = new Vector3(x, 0f, z);
+                int pid = nextParentId++;
+                SpawnPart(carPrefab, cPos, (i % 2 == 0 ? 6f : 174f), 1.08f, pid, 2, 2, 340, 12, 22, 1, "报废轿车");
+                for (int s = 0; s < 3; s++)
+                {
+                    float ang = s * 2.094f + i * 0.7f;
+                    Vector3 sub = cPos + new Vector3(Mathf.Cos(ang) * 2.9f, 0f, Mathf.Sin(ang) * 2.6f);
+                    int k = (i + s) % 3;
+                    SpawnPart(t1Prefabs[k], sub, ang * Mathf.Rad2Deg, 1.06f, pid, 2, 2, 240, 8, 16, 1, "汽修废料·" + t1Labels[k], -1, false, false, false, k == 0);
+                }
             }
+            // 8 Diesel Generators + 3 satellite props each (32 parts)
             Vector3[] t2Gens =
             {
-                new Vector3(-52f, 0f, 2f), new Vector3(-72f, 0f, 2f), new Vector3(-92f, 0f, 2f),
-                new Vector3(-64f, 0f, 34f), new Vector3(-88f, 0f, 34f)
+                new Vector3(-52f, 0f, 2f), new Vector3(-68f, 0f, 2f), new Vector3(-84f, 0f, 2f), new Vector3(-102f, 0f, 2f),
+                new Vector3(-56f, 0f, 34f), new Vector3(-74f, 0f, 34f), new Vector3(-92f, 0f, 34f), new Vector3(-108f, 0f, 34f)
             };
             for (int i = 0; i < t2Gens.Length; i++)
-                SpawnPart(genPrefab, t2Gens[i], i * 40f, 1.15f, 2020 + i, 2, 2, 520, 12, 38, 1, "柴油发电机");
+            {
+                int pid = nextParentId++;
+                SpawnPart(genPrefab, t2Gens[i], i * 40f, 1.15f, pid, 2, 2, 390, 10, 26, 1, "柴油发电机");
+                for (int s = 0; s < 3; s++)
+                {
+                    float ang = s * 2.094f + i * 0.9f;
+                    Vector3 sub = t2Gens[i] + new Vector3(Mathf.Cos(ang) * 2.7f, 0f, Mathf.Sin(ang) * 2.7f);
+                    int k = (i + s + 1) % 3;
+                    SpawnPart(t1Prefabs[k], sub, ang * Mathf.Rad2Deg, 1.04f, pid, 2, 2, 240, 8, 16, 1, "车间备件·" + t1Labels[k], -1, false, false, false, k == 0);
+                }
+            }
+            // 2 Roadside West Salvage Clusters (stacked)
+            SpawnCluster(new Vector3(-52f, 0f, -26f), 3, 2.4f, 1.06f, 2, 2, 260, 8, 16, 1, t1Prefabs, t1Labels, t1Wood, true);
+            SpawnCluster(new Vector3(-86f, 0f, -26f), 3, 2.4f, 1.06f, 2, 2, 260, 8, 16, 1, t1Prefabs, t1Labels, t1Wood, true);
 
-            // --- T3 Rust Steel Mill (East: 8 Lv.3 ground先行 + 18 Lv.4 mill/upper deck = 26 parts, total base = $85,460) ---
-            for (int i = 0; i < 8; i++)
+            // --- T3 Rust Steel Mill (East: 36 Lv.3 outer + 60 Lv.4 mill/upper deck = 96 parts, total base = $108,720) ---
+            GameObject[] t3Lv3Prefabs = { girderPrefab, drumPrefab, genPrefab };
+            string[] t3Lv3Labels = { "炼钢外围钢梁", "重型废料桶组", "废弃鼓风机" };
+            bool[] t3Wood = { false, false, false };
+            Vector3[] t3Lv3Clusters =
             {
-                float x = 48f + (i % 4) * 11f;
-                float z = i < 4 ? -22f : -12f;
-                SpawnPart(girderPrefab, new Vector3(x, 0f, z), (i % 2 == 0 ? 0f : 90f), 1.12f, 3000 + i, 3, 3, 1400, 20, 110, 1, "炼钢外围钢梁");
-            }
-            for (int i = 0; i < 10; i++)
-            {
-                float x = 54f + (i % 5) * 13f;
-                float z = i < 5 ? 6f : 36f;
-                SpawnPart(i % 3 == 0 ? genPrefab : girderPrefab, new Vector3(x, 0f, z), i * 18f, 1.25f, 3020 + i, 3, 4, 2600, 26, 145, 1, "重型高炉钢构");
-            }
-            // Upper Steel Mill Deck (Y = 4.5m, accessible via two wide steel ramps!)
-            for (int i = 0; i < 8; i++)
-            {
-                float x = 68f + (i % 4) * 10f;
-                float z = i < 4 ? 14f : 26f;
-                SpawnPart(girderPrefab, new Vector3(x, 4.5f, z), 90f, 1.2f, 3040 + i, 3, 4, 2900, 26, 145, 1, "二层行车桁架");
-            }
-
-            // --- T4 Heavy Shipyard (North-West: 10 Lv.5先行 + 14 Lv.6 = 24 parts, total base = $363,480) ---
-            for (int i = 0; i < 10; i++)
-            {
-                float x = -46f - (i % 5) * 15f;
-                float z = i < 5 ? 59f : 71f;
-                SpawnPart(excavatorPrefab, new Vector3(x, 0f, z), (i % 2 == 0 ? 15f : -165f), 1.28f, 4000 + i, 4, 5, 6200, 36, 340, 1, "报废重型挖掘机");
-            }
-            // Upper Drydock Deck (Y = 3.0m)
-            for (int i = 0; i < 14; i++)
-            {
-                float x = -46f - (i % 7) * 11f;
-                float z = i < 7 ? 94f : 110f;
-                SpawnPart(i % 2 == 0 ? excavatorPrefab : girderPrefab, new Vector3(x, 3.0f, z), i * 22f, 1.38f, 4020 + i, 4, 6, 9800, 42, 410, 2, "干船坞重型龙门残骸");
-            }
-
-            // --- T5 Sunken Energy Pit (North-East, Y = -8.0m: 8 Lv.6先行 + 22 Lv.7 = 30 parts, total base = $2,095,200) ---
-            // 8 Lv.6 units near the pit rim & ramp landing so Lv.6 Plasma Cutter can fund Lv.7 Magnet Cannon ($360k)!
-            Vector3[] t5Lv6Spots =
-            {
-                new Vector3(44f, 0f, 50f), new Vector3(54f, 0f, 50f), new Vector3(82f, 0f, 50f), new Vector3(96f, 0f, 50f),
-                new Vector3(42f, -8f, 70f), new Vector3(42f, -8f, 84f), new Vector3(88f, -8f, 70f), new Vector3(88f, -8f, 84f)
+                new Vector3(48f, 0f, -24f), new Vector3(60f, 0f, -24f), new Vector3(72f, 0f, -24f), new Vector3(84f, 0f, -24f),
+                new Vector3(96f, 0f, -24f), new Vector3(110f, 0f, -24f),
+                new Vector3(48f, 0f, -13f), new Vector3(60f, 0f, -13f), new Vector3(88f, 0f, -13f), new Vector3(100f, 0f, -13f),
+                new Vector3(112f, 0f, -13f), new Vector3(116f, 0f, -2f)
             };
-            for (int i = 0; i < t5Lv6Spots.Length; i++)
-                SpawnPart(transformerPrefab, t5Lv6Spots[i], i * 45f, 1.35f, 5000 + i, 5, 6, 18500, 60, 900, 1, "高压变电站节点");
+            for (int i = 0; i < t3Lv3Clusters.Length; i++)
+                SpawnCluster(t3Lv3Clusters[i], 3, 2.4f, 1.12f, 3, 3, 1050, 14, 55, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, i % 2 == 0);
 
-            for (int i = 0; i < 22; i++)
+            GameObject[] t3Lv4Prefabs = { girderPrefab, genPrefab, girderPrefab };
+            string[] t3Lv4Labels = { "重型高炉钢构", "高炉配电模块", "轧钢支撑梁" };
+            Vector3[] t3Lv4Ground =
             {
-                int col = i % 6;
-                int row = i / 6;
-                float x = 40f + col * 15f;
-                float z = 94f + row * 8.5f;
-                bool useWing = (i % 3 == 0);
-                SpawnPart(useWing ? armorWingPrefab : transformerPrefab, new Vector3(x, -8f, z), i * 30f, useWing ? 1.35f : 1.45f,
-                    5020 + i, 5, 7, 32000, 72, 1050, 2, useWing ? "深坑机甲装甲残骸" : "深坑超高压能源阵");
-            }
+                new Vector3(54f, 0f, 4f), new Vector3(66f, 0f, 4f), new Vector3(88f, 0f, 4f), new Vector3(100f, 0f, 4f),
+                new Vector3(112f, 0f, 4f), new Vector3(118f, 0f, 20f),
+                new Vector3(54f, 0f, 37f), new Vector3(66f, 0f, 37f), new Vector3(78f, 0f, 37f), new Vector3(90f, 0f, 37f),
+                new Vector3(102f, 0f, 37f), new Vector3(114f, 0f, 37f)
+            };
+            for (int i = 0; i < t3Lv4Ground.Length; i++)
+                SpawnCluster(t3Lv4Ground[i], 3, 2.5f, 1.18f, 3, 4, 1950, 18, 75, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood);
+
+            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, 8 clusters x 3 = 24 parts, keeping West & South ramp landings clear)
+            Vector3[] t3Upper =
+            {
+                new Vector3(70f, 4.5f, 15f), new Vector3(80f, 4.5f, 15f), new Vector3(90f, 4.5f, 15f), new Vector3(99f, 4.5f, 15f),
+                new Vector3(70f, 4.5f, 25f), new Vector3(80f, 4.5f, 25f), new Vector3(90f, 4.5f, 25f), new Vector3(99f, 4.5f, 25f)
+            };
+            for (int i = 0; i < t3Upper.Length; i++)
+                SpawnCluster(t3Upper[i], 3, 2.2f, 1.16f, 3, 4, 2100, 18, 75, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood);
+
+            // --- T4 Heavy Shipyard (North-West: 36 Lv.5 lower + 48 Lv.6 drydock = 84 parts, total base = $400,320) ---
+            GameObject[] t4Lv5Prefabs = { excavatorPrefab, girderPrefab, genPrefab };
+            string[] t4Lv5Labels = { "报废重型挖掘机", "船坞重钢梁", "船用柴油机组" };
+            Vector3[] t4Lv5Clusters =
+            {
+                new Vector3(-46f, 0f, 59f), new Vector3(-61f, 0f, 59f), new Vector3(-76f, 0f, 59f), new Vector3(-91f, 0f, 59f), new Vector3(-108f, 0f, 59f),
+                new Vector3(-46f, 0f, 70f), new Vector3(-56f, 0f, 70f), new Vector3(-82f, 0f, 70f), new Vector3(-96f, 0f, 70f), new Vector3(-112f, 0f, 70f),
+                new Vector3(-94f, 0f, 81f), new Vector3(-112f, 0f, 81f)
+            };
+            for (int i = 0; i < t4Lv5Clusters.Length; i++)
+                SpawnCluster(t4Lv5Clusters[i], 3, 2.8f, 1.22f, 4, 5, 4800, 24, 160, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood);
+
+            // Upper Drydock Deck (Y = 3.0m, 16 clusters x 3 = 48 parts, keeping T4_DrydockRamp landing at X=-68, Z=87 clear)
+            GameObject[] t4Lv6Prefabs = { excavatorPrefab, girderPrefab, transformerPrefab };
+            string[] t4Lv6Labels = { "干船坞龙门残骸", "船体装甲桁架", "港口变电箱" };
+            Vector3[] t4Lv6Clusters =
+            {
+                new Vector3(-44f, 3.0f, 94f), new Vector3(-56f, 3.0f, 94f), new Vector3(-80f, 3.0f, 94f), new Vector3(-94f, 3.0f, 94f), new Vector3(-110f, 3.0f, 94f),
+                new Vector3(-44f, 3.0f, 105f), new Vector3(-58f, 3.0f, 105f), new Vector3(-72f, 3.0f, 105f), new Vector3(-86f, 3.0f, 105f), new Vector3(-100f, 3.0f, 105f), new Vector3(-114f, 3.0f, 105f),
+                new Vector3(-48f, 3.0f, 116f), new Vector3(-64f, 3.0f, 116f), new Vector3(-80f, 3.0f, 116f), new Vector3(-96f, 3.0f, 116f), new Vector3(-112f, 3.0f, 116f)
+            };
+            for (int i = 0; i < t4Lv6Clusters.Length; i++)
+                SpawnCluster(t4Lv6Clusters[i], 3, 2.7f, 1.28f, 4, 6, 7600, 26, 210, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood);
+
+            // --- T5 Sunken Energy Pit (North-East: 24 Lv.6 staging + 68 Lv.7 deep pit = 92 parts, total base = $2,195,040) ---
+            GameObject[] t5Lv6Prefabs = { transformerPrefab, girderPrefab, genPrefab };
+            string[] t5Lv6Labels = { "高压变电站节点", "深坑电缆桁架", "稳压电容柜" };
+            Vector3[] t5Lv6Clusters =
+            {
+                new Vector3(42f, 0f, 50f), new Vector3(50f, 0f, 50f), new Vector3(84f, 0f, 50f), new Vector3(102f, 0f, 50f),
+                new Vector3(42f, -8f, 70f), new Vector3(42f, -8f, 84f), new Vector3(88f, -8f, 70f), new Vector3(104f, -8f, 82f)
+            };
+            for (int i = 0; i < t5Lv6Clusters.Length; i++)
+                SpawnCluster(t5Lv6Clusters[i], 3, 2.7f, 1.28f, 5, 6, 13500, 34, 520, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood);
+
+            GameObject[] t5Lv7Prefabs = { transformerPrefab, armorWingPrefab, transformerPrefab, girderPrefab };
+            string[] t5Lv7Labels = { "深坑超高压能源阵", "深坑机甲装甲残骸", "高能反应堆电容", "超导支撑骨架" };
+            bool[] t5Wood = { false, false, false, false };
+            Vector3[] t5Lv7Clusters =
+            {
+                new Vector3(40f, -8f, 96f), new Vector3(56f, -8f, 96f), new Vector3(74f, -8f, 96f), new Vector3(90f, -8f, 96f), new Vector3(106f, -8f, 96f), new Vector3(120f, -8f, 96f),
+                new Vector3(40f, -8f, 108f), new Vector3(56f, -8f, 108f), new Vector3(72f, -8f, 108f), new Vector3(88f, -8f, 108f), new Vector3(104f, -8f, 108f), new Vector3(120f, -8f, 108f),
+                new Vector3(44f, -8f, 120f), new Vector3(62f, -8f, 120f), new Vector3(80f, -8f, 120f), new Vector3(98f, -8f, 120f), new Vector3(114f, -8f, 120f)
+            };
+            for (int i = 0; i < t5Lv7Clusters.Length; i++)
+                SpawnCluster(t5Lv7Clusters[i], 4, 3.0f, 1.32f, 5, 7, 22000, 42, 620, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood);
 
             // --- T6 Center Titan Reactor Plaza (Y = +2.5m, center (0, 2.5, 14): 12 Parts in 4 Locked Groups + Quantum-Only Core!) ---
             Vector3 titanCenter = new Vector3(0f, 2.5f, 14f);
@@ -403,9 +506,9 @@ namespace ScrapBreaker
             // Hub North Exit Neon Gantry Arch
             BuildGantryArch("Hub_NorthArch", new Vector3(0f, 0f, -79f), 16f, 8.5f, 0f, matGlowGreen, hubRoot);
 
-            SpawnPointLight("Hub_Light_SafeGreen", new Vector3(14f, 4.5f, -92f), "2CE89B", 18f, 24f, hubRoot);
-            SpawnPointLight("Hub_Light_WarmWork", new Vector3(0f, 5.5f, -90f), "FFF2CC", 20f, 26f, hubRoot);
-            SpawnPointLight("Hub_Light_GarageCyan", new Vector3(-16f, 4.4f, -98f), "00F0FF", 14f, 20f, hubRoot);
+            SpawnPointLight("Hub_Light_SafeGreen", new Vector3(14f, 4.5f, -92f), "6EC9A4", 12f, 22f, hubRoot);
+            SpawnPointLight("Hub_Light_WarmWork", new Vector3(0f, 5.5f, -90f), "F2E4CC", 16f, 26f, hubRoot);
+            SpawnPointLight("Hub_Light_GarageCyan", new Vector3(-16f, 4.4f, -98f), "B2CCE0", 12f, 22f, hubRoot);
 
             return platform.transform;
         }
@@ -466,8 +569,8 @@ namespace ScrapBreaker
                     AddBlock("T2_ColS_" + bay + "_" + p, new Vector3(px, 3.4f, cz - 6.8f), new Vector3(0.7f, 6.8f, 0.7f), matRustSteel, root, 0);
                 }
             }
-            SpawnPointLight("T2_BayLight1", new Vector3(-76f, 6.0f, -14f), "FF9F1C", 24f, 34f, root);
-            SpawnPointLight("T2_BayLight2", new Vector3(-76f, 6.0f, 18f), "FF9F1C", 24f, 34f, root);
+            SpawnPointLight("T2_BayLight1", new Vector3(-76f, 6.0f, -14f), "E8AE72", 16f, 34f, root);
+            SpawnPointLight("T2_BayLight2", new Vector3(-76f, 6.0f, 18f), "E8AE72", 16f, 34f, root);
         }
 
         static void BuildZoneArchitecture_T3SteelMill(Transform parent)
@@ -495,7 +598,7 @@ namespace ScrapBreaker
             AddRamp("T3_RampWest", new Vector3(46f, 0f, 20f), new Vector3(62f, 4.5f, 20f), 10f, matRoad, root, 9);
             AddRamp("T3_RampSouth", new Vector3(74f, 0f, -6f), new Vector3(74f, 4.5f, 9f), 10f, matRoad, root, 9);
 
-            SpawnPointLight("T3_FurnaceLight1", new Vector3(84f, 11f, 20f), "FF6B2B", 34f, 48f, root);
+            SpawnPointLight("T3_FurnaceLight1", new Vector3(84f, 11f, 20f), "E08B58", 22f, 48f, root);
         }
 
         static void BuildZoneArchitecture_T4Shipyard(Transform parent)
@@ -519,7 +622,7 @@ namespace ScrapBreaker
             AddBlock("T4_CraneBeamE", new Vector3(-52f, 21.5f, 102f), new Vector3(2.4f, 2.4f, 36f), matDarkSteel, root, 0);
             AddBlock("T4_CraneBeacon", new Vector3(-78f, 23.2f, 86f), new Vector3(12f, 0.5f, 0.5f), matGlowCyan, root, 0);
 
-            SpawnPointLight("T4_DockLight", new Vector3(-78f, 14f, 96f), "4CC9F0", 36f, 52f, root);
+            SpawnPointLight("T4_DockLight", new Vector3(-78f, 14f, 96f), "A8CBE0", 22f, 52f, root);
         }
 
         static void BuildZoneArchitecture_T5EnergyPit(Transform parent)
@@ -541,8 +644,8 @@ namespace ScrapBreaker
             }
             // High-voltage conduit strip running across pit floor (non-colliding decor so vehicles glide smoothly)
             AddDecorBlock("T5_PitConduit", new Vector3(80f, -7.95f, 102f), new Vector3(86f, 0.1f, 1.4f), matGlowCyan, root);
-            SpawnPointLight("T5_PitArcLight1", new Vector3(72f, 0f, 102f), "B5179E", 42f, 58f, root);
-            SpawnPointLight("T5_PitArcLight2", new Vector3(106f, -1f, 104f), "00F0FF", 32f, 46f, root);
+            SpawnPointLight("T5_PitArcLight1", new Vector3(72f, 0f, 102f), "8C68B8", 24f, 54f, root);
+            SpawnPointLight("T5_PitArcLight2", new Vector3(106f, -1f, 104f), "69B4C9", 20f, 46f, root);
         }
 
         static void BuildZoneArchitecture_T6TitanPlaza(Transform parent)
@@ -576,9 +679,52 @@ namespace ScrapBreaker
                 AddBlock("T6_TowerBeacon_" + i, corners[i] + new Vector3(0f, 17f, 0f), new Vector3(2.8f, 4.5f, 2.8f), matGlowCyan, root, 0);
             }
 
-            // Central Hero Lights illuminating the 12-part Sleeping Titan
-            SpawnPointLight("T6_CoreHeroLight", new Vector3(0f, 12f, 14f), "00F0FF", 55f, 55f, root);
-            SpawnPointLight("T6_PlazaRimLight", new Vector3(0f, 6f, -2f), "FFD23F", 22f, 36f, root);
+            // Central Hero Lights illuminating the 12-part Sleeping Titan (restrained reactor teal + warm tungsten rim)
+            SpawnPointLight("T6_CoreHeroLight", new Vector3(0f, 12f, 14f), "56BED1", 30f, 52f, root);
+            SpawnPointLight("T6_PlazaRimLight", new Vector3(0f, 6f, -2f), "E6C28A", 14f, 36f, root);
+        }
+
+        static void BuildJackpotVeinBeacons(Transform parent)
+        {
+            var root = new GameObject("World_JackpotVeinBeacons").transform;
+            root.SetParent(parent, false);
+
+            void Beacon(string name, Vector3 pos, float height, Material glowMat, string lightHex)
+            {
+                // Grounded industrial mast + restrained beacon cap (no gaudy neon walls)
+                AddDecorBlock(name + "_Mast", pos + new Vector3(0f, height * 0.5f, 0f), new Vector3(0.14f, height, 0.14f), matDarkSteel, root);
+                AddDecorBlock(name + "_Cap", pos + new Vector3(0f, height + 0.35f, 0f), new Vector3(0.32f, 0.7f, 0.32f), glowMat, root);
+                SpawnPointLight(name + "_Light", pos + new Vector3(0f, 4.6f, 0f), lightHex, 10f, 20f, root);
+            }
+
+            Beacon("Vein_T2_WestCore", new Vector3(-84f, 0f, 2f), 7.5f, matGlowAmber, "E8A65E");
+            Beacon("Vein_T3_UpperMill", new Vector3(84f, 4.5f, 20f), 8.5f, matGlowAmber, "E08A4F");
+            Beacon("Vein_T4_Drydock", new Vector3(-86f, 3.0f, 105f), 9.5f, matGlowCyan, "7EC4DB");
+            Beacon("Vein_T5_DeepPitW", new Vector3(56f, -8.0f, 108f), 11f, matGlowMagenta, "9C72C9");
+            Beacon("Vein_T5_DeepPitE", new Vector3(104f, -8.0f, 108f), 11f, matGlowCyan, "6BB9CC");
+        }
+
+        static void BuildAmbientMotes(Transform parent)
+        {
+            var motes = new GameObject("World_ColdNightMotes").AddComponent<ParticleSystem>();
+            motes.transform.SetParent(parent, false);
+            motes.transform.position = new Vector3(0f, 8f, 0f);
+            var main = motes.main;
+            main.loop = true;
+            main.playOnAwake = true;
+            main.maxParticles = 120;
+            main.startLifetime = 9f;
+            main.startSpeed = 0.45f;
+            main.startSize = 0.14f;
+            main.startColor = new ParticleSystem.MinMaxGradient(Hex("00F0FF"), Hex("FF9F1C"));
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            var emission = motes.emission;
+            emission.rateOverTime = 14f;
+            var shape = motes.shape;
+            shape.shapeType = ParticleSystemShapeType.Box;
+            shape.scale = new Vector3(210f, 14f, 210f);
+            motes.GetComponent<ParticleSystemRenderer>().sharedMaterial =
+                LoadOrCreateMaterial(SharedGenerated + "BreakChips.mat", "Universal Render Pipeline/Particles/Unlit");
         }
 
         static void BuildGantryArch(string name, Vector3 groundCenter, float span, float height, float yawDeg, Material glowMat, Transform parent)
@@ -663,20 +809,38 @@ namespace ScrapBreaker
         {
             var moon = new GameObject("Moon").AddComponent<Light>();
             moon.type = LightType.Directional;
-            moon.color = Hex("7FA6D9");
-            moon.intensity = 0.90f;
-            moon.transform.rotation = Quaternion.Euler(42f, -35f, 0f);
+            moon.color = Hex("9BB8DC");
+            moon.intensity = 1.05f;
+            moon.transform.rotation = Quaternion.Euler(38f, -32f, 0f);
             moon.shadows = LightShadows.Soft;
+            moon.shadowBias = 0.04f;
+            moon.shadowNormalBias = 0.35f;
             RenderSettings.sun = moon;
+
+            // Align skybox moon disc & Mie scatter halo with the exact directional light angle
+            Vector3 toMoon = -moon.transform.forward;
+            skyMat.SetVector("_MoonDir", new Vector4(toMoon.x, toMoon.y, toMoon.z, 0f));
             RenderSettings.skybox = skyMat;
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = Hex("1F3154");
-            RenderSettings.ambientEquatorColor = Hex("16223A");
-            RenderSettings.ambientGroundColor = Hex("0C121E");
+            RenderSettings.ambientSkyColor = Hex("243042");
+            RenderSettings.ambientEquatorColor = Hex("1D232E");
+            RenderSettings.ambientGroundColor = Hex("111419");
+            RenderSettings.reflectionIntensity = 1.0f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
-            RenderSettings.fogColor = Hex("0E172A");
-            RenderSettings.fogDensity = 0.0042f; // Tuned for 260m sightlines so Titan Plaza glows across the yard!
+            RenderSettings.fogColor = Hex("141A24");
+            RenderSettings.fogDensity = 0.0036f;
+
+            // Global sky reflection probe so brushed steel & damp asphalt reflect the moonlit sky instead of dead black
+            var probeGo = new GameObject("World_SkyReflectionProbe");
+            probeGo.transform.position = new Vector3(0f, 18f, 0f);
+            var probe = probeGo.AddComponent<ReflectionProbe>();
+            probe.mode = ReflectionProbeMode.Realtime;
+            probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
+            probe.size = new Vector3(280f, 90f, 280f);
+            probe.resolution = 256;
+            probe.intensity = 0.9f;
+            probe.clearFlags = ReflectionProbeClearFlags.Skybox;
 
             var vol = new GameObject("ColdNight_GlobalVolume").AddComponent<Volume>();
             vol.isGlobal = true;
@@ -837,20 +1001,29 @@ namespace ScrapBreaker
         static void EnsurePipelineAndMaterials(out Material skyMat, out VolumeProfile volumeProfile)
         {
             var renderer = LoadOrCreateData<UniversalRendererData>(SharedGenerated + "ColdNightRenderer.asset");
-            if (renderer.rendererFeatures.Count == 0)
+            ScreenSpaceAmbientOcclusion ao = null;
+            for (int i = 0; i < renderer.rendererFeatures.Count; i++)
+                if (renderer.rendererFeatures[i] is ScreenSpaceAmbientOcclusion existingAo) { ao = existingAo; break; }
+            if (!ao)
             {
-                var ao = ScriptableObject.CreateInstance<ScreenSpaceAmbientOcclusion>();
+                ao = ScriptableObject.CreateInstance<ScreenSpaceAmbientOcclusion>();
                 ao.name = "Yard SSAO";
-                var fields = new SerializedObject(ao);
-                var settings = fields.FindProperty("m_Settings");
-                settings.FindPropertyRelative("Intensity").floatValue = 0.45f;
-                settings.FindPropertyRelative("Radius").floatValue = 0.35f;
-                settings.FindPropertyRelative("DirectLightingStrength").floatValue = 0.25f;
-                fields.ApplyModifiedPropertiesWithoutUndo();
                 AssetDatabase.AddObjectToAsset(ao, renderer);
                 renderer.rendererFeatures.Add(ao);
-                renderer.SetDirty();
             }
+            var aoFields = new SerializedObject(ao);
+            var aoSettings = aoFields.FindProperty("m_Settings");
+            if (aoSettings != null)
+            {
+                var pInt = aoSettings.FindPropertyRelative("Intensity");
+                if (pInt != null) pInt.floatValue = 0.72f;
+                var pRad = aoSettings.FindPropertyRelative("Radius");
+                if (pRad != null) pRad.floatValue = 0.45f;
+                var pDir = aoSettings.FindPropertyRelative("DirectLightingStrength");
+                if (pDir != null) pDir.floatValue = 0.30f;
+            }
+            aoFields.ApplyModifiedPropertiesWithoutUndo();
+            renderer.SetDirty();
 
             string urpPath = SharedGenerated + "ColdNightURP.asset";
             var pipeline = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(urpPath);
@@ -859,57 +1032,78 @@ namespace ScrapBreaker
                 pipeline = UniversalRenderPipelineAsset.Create(renderer);
                 AssetDatabase.CreateAsset(pipeline, urpPath);
             }
-            pipeline.shadowDistance = 90f;
+            pipeline.shadowDistance = 120f;
+            pipeline.shadowCascadeCount = 4;
+            pipeline.msaaSampleCount = 4;
             pipeline.supportsHDR = true;
+            pipeline.maxAdditionalLightsCount = 8;
             GraphicsSettings.defaultRenderPipeline = pipeline;
             QualitySettings.renderPipeline = pipeline;
             PlayerSettings.colorSpace = ColorSpace.Linear;
             EditorUtility.SetDirty(pipeline);
 
+            // Restrained PBR palette material for GLB models: lower smoothness & emission to eliminate plastic toy sheen
             litPaletteMat = LoadOrCreateMaterial(SharedGenerated + "ColdNightLit.mat", "Universal Render Pipeline/Lit");
             litPaletteMat.SetTexture("_BaseMap", ConfigurePaletteMap("albedo", true));
             litPaletteMat.SetTexture("_MetallicGlossMap", ConfigurePaletteMap("metallic_smooth", false));
             litPaletteMat.SetTexture("_EmissionMap", ConfigurePaletteMap("emission", true));
-            litPaletteMat.SetColor("_EmissionColor", Color.white * 2.2f);
-            litPaletteMat.SetFloat("_Smoothness", 1f);
+            litPaletteMat.SetColor("_EmissionColor", Color.white * 1.15f);
+            litPaletteMat.SetFloat("_Smoothness", 0.72f);
             litPaletteMat.SetFloat("_SmoothnessTextureChannel", 0f);
             litPaletteMat.EnableKeyword("_METALLICSPECGLOSSMAP");
             litPaletteMat.EnableKeyword("_EMISSION");
             litPaletteMat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
 
-            matAsphalt = MakeSolidMat("P3_Asphalt", "141B29", 0.12f, 0.22f);
-            matRoad = MakeSolidMat("P3_Road", "1F2A3E", 0.18f, 0.35f);
-            matConcrete = MakeSolidMat("P3_Concrete", "2A3548", 0.10f, 0.25f);
-            matRustSteel = MakeSolidMat("P3_RustSteel", "4B352D", 0.68f, 0.35f);
-            matDarkSteel = MakeSolidMat("P3_DarkSteel", "232E42", 0.72f, 0.45f);
-            matPitRock = MakeSolidMat("P3_PitRock", "0F1524", 0.25f, 0.30f);
+            // World-space triplanar weathered industrial PBR materials (real roughness variation, seams & micro-normals!)
+            matAsphalt = MakeWorldPbrMat("P3_Asphalt", "1A2029", "10141B", 0.04f, 0.16f, 0.42f, 2.8f, 0.14f, 0.12f, 0.15f, 0.45f);
+            matRoad = MakeWorldPbrMat("P3_Road", "222933", "141920", 0.06f, 0.22f, 0.38f, 2.4f, 0.18f, 0.18f, 0.30f, 0.42f);
+            matConcrete = MakeWorldPbrMat("P3_Concrete", "363E49", "242A33", 0.02f, 0.12f, 0.18f, 3.2f, 0.22f, 0.25f, 0.48f, 0.50f);
+            matRustSteel = MakeWorldPbrMat("P3_RustSteel", "5A3D31", "33221C", 0.62f, 0.28f, 0.34f, 3.6f, 0.28f, 0.35f, 0.42f, 0.55f);
+            matDarkSteel = MakeWorldPbrMat("P3_DarkSteel", "29313C", "191E26", 0.74f, 0.38f, 0.32f, 3.0f, 0.24f, 0.38f, 0.45f, 0.40f);
+            matPitRock = MakeWorldPbrMat("P3_PitRock", "191D24", "0E1117", 0.08f, 0.14f, 0.30f, 2.2f, 0.16f, 0.08f, 0.12f, 0.65f);
 
-            matGlowGreen = MakeEmissiveMat("P3_GlowGreen", "2CE89B", 2.4f);
-            matGlowCyan = MakeEmissiveMat("P3_GlowCyan", "00F0FF", 2.8f);
-            matGlowAmber = MakeEmissiveMat("P3_GlowAmber", "FF9F1C", 2.4f);
-            matGlowMagenta = MakeEmissiveMat("P3_GlowMagenta", "C940FF", 2.6f);
+            // Grounded industrial practical emissives (restrained HDR so Bloom only halos true light fixtures)
+            matGlowGreen = MakeEmissiveMat("P3_GlowGreen", "38B884", 1.25f);
+            matGlowCyan = MakeEmissiveMat("P3_GlowCyan", "3CBAD4", 1.45f);
+            matGlowAmber = MakeEmissiveMat("P3_GlowAmber", "E69B4C", 1.35f);
+            matGlowMagenta = MakeEmissiveMat("P3_GlowMagenta", "8E52C4", 1.30f);
 
             skyMat = LoadOrCreateMaterial(SharedGenerated + "NightSky.mat", "ScrapBreaker/ColdNight");
 
+            // Filmic industrial color grading: ACES + subtle desaturation + tight Bloom + subtle Vignette
             volumeProfile = LoadOrCreateData<VolumeProfile>(SharedGenerated + "ColdNightVolume.asset");
             var bloom = GetOrAddVolumeSetting<Bloom>(volumeProfile);
-            bloom.threshold.Override(1.15f);
-            bloom.intensity.Override(0.45f);
-            bloom.scatter.Override(0.64f);
+            bloom.threshold.Override(1.35f);
+            bloom.intensity.Override(0.22f);
+            bloom.scatter.Override(0.58f);
             GetOrAddVolumeSetting<Tonemapping>(volumeProfile).mode.Override(TonemappingMode.ACES);
             var grade = GetOrAddVolumeSetting<ColorAdjustments>(volumeProfile);
-            grade.postExposure.Override(0.18f);
-            grade.contrast.Override(8f);
-            grade.saturation.Override(6f);
+            grade.postExposure.Override(0.08f);
+            grade.contrast.Override(12f);
+            grade.saturation.Override(-8f);
+            var vignette = GetOrAddVolumeSetting<Vignette>(volumeProfile);
+            vignette.intensity.Override(0.22f);
+            vignette.smoothness.Override(0.45f);
             foreach (var c in volumeProfile.components) EditorUtility.SetDirty(c);
         }
 
-        static Material MakeSolidMat(string name, string hex, float metallic, float smoothness)
+        static Material MakeWorldPbrMat(
+            string name, string baseHex, string altHex,
+            float metallic, float smoothness, float smoothnessVar,
+            float grainScale, float macroScale, float panelScale,
+            float seamStrength, float bumpStrength)
         {
-            var m = LoadOrCreateMaterial(Generated + name + ".mat", "Universal Render Pipeline/Lit");
-            m.SetColor("_BaseColor", Hex(hex));
+            var m = LoadOrCreateMaterial(Generated + name + ".mat", "ScrapBreaker/IndustrialWorldPBR");
+            m.SetColor("_BaseColor", Hex(baseHex));
+            m.SetColor("_AltColor", Hex(altHex));
             m.SetFloat("_Metallic", metallic);
             m.SetFloat("_Smoothness", smoothness);
+            m.SetFloat("_SmoothnessVar", smoothnessVar);
+            m.SetFloat("_GrainScale", grainScale);
+            m.SetFloat("_MacroScale", macroScale);
+            m.SetFloat("_PanelScale", panelScale);
+            m.SetFloat("_SeamStrength", seamStrength);
+            m.SetFloat("_BumpStrength", bumpStrength);
             return m;
         }
 
@@ -917,9 +1111,9 @@ namespace ScrapBreaker
         {
             var m = LoadOrCreateMaterial(Generated + name + ".mat", "Universal Render Pipeline/Lit");
             Color c = Hex(hex);
-            m.SetColor("_BaseColor", c);
-            m.SetFloat("_Metallic", 0.2f);
-            m.SetFloat("_Smoothness", 0.8f);
+            m.SetColor("_BaseColor", c * 0.85f);
+            m.SetFloat("_Metallic", 0.1f);
+            m.SetFloat("_Smoothness", 0.55f);
             m.EnableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", c * emissionIntensity);
             m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
@@ -957,13 +1151,17 @@ namespace ScrapBreaker
 
         static Material LoadOrCreateMaterial(string path, string shaderName)
         {
+            var shader = Shader.Find(shaderName);
+            if (!shader) throw new InvalidDataException("Missing shader: " + shaderName);
             var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (!mat)
             {
-                var shader = Shader.Find(shaderName);
-                if (!shader) throw new InvalidDataException("Missing shader: " + shaderName);
                 mat = new Material(shader);
                 AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
             }
             EditorUtility.SetDirty(mat);
             return mat;

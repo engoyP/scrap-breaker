@@ -52,21 +52,35 @@ namespace ScrapBreaker
 
             SpawnLamp("Hub_SafeGreen", new Vector3(4.5f, 3.2f, -1.5f), "2CE89B", 6f, 12f);
             SpawnLamp("Hub_WorkWarm", new Vector3(-1.5f, 3.2f, 1.5f), "FFF2CC", 12f, 12f);
-            SpawnLamp("Titan_PlazaCyan", new Vector3(0f, 6.5f, 60f), "00F0FF", 16f, 22f);
+            SpawnLamp("Titan_PlazaCyan", new Vector3(0f, 6.5f, 60f), "56BED1", 14f, 24f);
 
             var globalVolume = new GameObject("ColdNight_GlobalVolume").AddComponent<Volume>();
             globalVolume.isGlobal = true;
             globalVolume.sharedProfile = volumeProfile;
 
-            // Ground & solid perimeter barrier walls using dedicated solid industrial materials (never stretch 64-color palette across primitive cubes!)
-            var pavingMat = LoadOrCreateMaterial(Generated + "Phase2_PavingMat.mat", "Universal Render Pipeline/Lit");
-            pavingMat.SetColor("_BaseColor", Hex("161E2E"));
-            pavingMat.SetFloat("_Metallic", 0.15f);
-            pavingMat.SetFloat("_Smoothness", 0.25f);
-            var wallMat = LoadOrCreateMaterial(Generated + "Phase2_WallMat.mat", "Universal Render Pipeline/Lit");
-            wallMat.SetColor("_BaseColor", Hex("243044"));
-            wallMat.SetFloat("_Metallic", 0.65f);
-            wallMat.SetFloat("_Smoothness", 0.42f);
+            // Ground & perimeter walls using world-space weathered PBR (zero plastic flatness or UV stretching!)
+            var pavingMat = LoadOrCreateMaterial(Generated + "Phase2_PavingMat.mat", "ScrapBreaker/IndustrialWorldPBR");
+            pavingMat.SetColor("_BaseColor", Hex("1A2029"));
+            pavingMat.SetColor("_AltColor", Hex("10141B"));
+            pavingMat.SetFloat("_Metallic", 0.04f);
+            pavingMat.SetFloat("_Smoothness", 0.16f);
+            pavingMat.SetFloat("_SmoothnessVar", 0.42f);
+            pavingMat.SetFloat("_GrainScale", 2.8f);
+            pavingMat.SetFloat("_MacroScale", 0.14f);
+            pavingMat.SetFloat("_PanelScale", 0.18f);
+            pavingMat.SetFloat("_SeamStrength", 0.25f);
+            pavingMat.SetFloat("_BumpStrength", 0.45f);
+            var wallMat = LoadOrCreateMaterial(Generated + "Phase2_WallMat.mat", "ScrapBreaker/IndustrialWorldPBR");
+            wallMat.SetColor("_BaseColor", Hex("29313C"));
+            wallMat.SetColor("_AltColor", Hex("191E26"));
+            wallMat.SetFloat("_Metallic", 0.72f);
+            wallMat.SetFloat("_Smoothness", 0.36f);
+            wallMat.SetFloat("_SmoothnessVar", 0.30f);
+            wallMat.SetFloat("_GrainScale", 3.0f);
+            wallMat.SetFloat("_MacroScale", 0.24f);
+            wallMat.SetFloat("_PanelScale", 0.38f);
+            wallMat.SetFloat("_SeamStrength", 0.45f);
+            wallMat.SetFloat("_BumpStrength", 0.40f);
 
             var floor = GameObject.CreatePrimitive(PrimitiveType.Cube);
             floor.name = "Phase2_Paving";
@@ -114,6 +128,9 @@ namespace ScrapBreaker
             var girderPrefab = LoadModel("Scrap_SteelGirder");
             var carPrefab = LoadModel("Scrap_CarWreck");
             var cratePrefab = LoadModel("Scrap_WoodCrate");
+            var tirePrefab = LoadModel("Scrap_TireStack");
+            var drumPrefab = LoadModel("Scrap_OilDrum");
+            var genPrefab = LoadModel("Scrap_Generator");
             var titanPlatePrefab = LoadModel("Titan_OuterPlate");
             var titanCorePrefab = LoadModel("Titan_Core");
             var pMetal = LoadModel("Pickup_MetalChunk");
@@ -201,15 +218,43 @@ namespace ScrapBreaker
                 });
             }
 
-            // Zone A: T1 Crates & T2 Car Wrecks
-            for (int i = 0; i < 6; i++)
-                SpawnPart(cratePrefab, new Vector3(-7f + i * 2.8f, 0f, 11f), i * 15f, 100 + i, 1, 60, 6, 10, 0, false, false, false, true);
+            // Zone A: High-density T1 Clusters (18 parts) & T2 Car+Scrap Clusters (16 parts)
+            GameObject[] p2T1 = { cratePrefab, tirePrefab, drumPrefab };
+            Vector3[] t1Centers = { new Vector3(-11f, 0f, 10f), new Vector3(-4f, 0f, 11f), new Vector3(4f, 0f, 11f), new Vector3(11f, 0f, 10f), new Vector3(-16f, 0f, 17f), new Vector3(16f, 0f, 17f) };
+            for (int c = 0; c < t1Centers.Length; c++)
+            {
+                for (int k = 0; k < 3; k++)
+                {
+                    float ang = k * 2.094f + c * 0.6f;
+                    Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 1.9f, 0f, Mathf.Sin(ang) * 1.9f);
+                    int idx = (c + k) % 3;
+                    SpawnPart(p2T1[idx], t1Centers[c] + off, c * 25f + k * 40f, 100 + c, 1, 55, 6, 10, 0, false, false, false, idx == 0);
+                }
+            }
             for (int i = 0; i < 4; i++)
-                SpawnPart(carPrefab, new Vector3(-9f + i * 6f, 0f, 22f), (i % 2 == 0 ? 8f : -8f), 200 + i, 2, 420, 14, 35, 1);
+            {
+                Vector3 cPos = new Vector3(-12f + i * 8f, 0f, 23f);
+                SpawnPart(carPrefab, cPos, (i % 2 == 0 ? 8f : -8f), 200 + i, 2, 360, 14, 35, 1);
+                for (int s = 0; s < 3; s++)
+                {
+                    float ang = s * 2.094f + i * 0.5f;
+                    Vector3 sub = cPos + new Vector3(Mathf.Cos(ang) * 2.6f, 0f, Mathf.Sin(ang) * 2.4f);
+                    int idx = (i + s) % 3;
+                    SpawnPart(p2T1[idx], sub, ang * Mathf.Rad2Deg, 200 + i, 2, 220, 8, 22, 1, false, false, false, idx == 0);
+                }
+            }
 
-            // Zone B: T3 Heavy Steel Girders
-            for (int i = 0; i < 6; i++)
-                SpawnPart(girderPrefab, new Vector3(-12f + i * 4.8f, 0f, 40f), 0f, 300 + i, 3, 1200, 18, 95, 1);
+            // Zone B: High-density T3 Heavy Steel Girder & Generator Clusters (18 parts)
+            Vector3[] t3Centers = { new Vector3(-18f, 0f, 38f), new Vector3(-8f, 0f, 40f), new Vector3(8f, 0f, 40f), new Vector3(18f, 0f, 38f), new Vector3(-14f, 0f, 49f), new Vector3(14f, 0f, 49f) };
+            for (int c = 0; c < t3Centers.Length; c++)
+            {
+                for (int k = 0; k < 3; k++)
+                {
+                    float ang = k * 2.094f + c * 0.8f;
+                    Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 2.4f, 0f, Mathf.Sin(ang) * 2.4f);
+                    SpawnPart(k == 1 ? genPrefab : girderPrefab, t3Centers[c] + off, k * 45f, 300 + c, 3, 1050, 16, 90, 1);
+                }
+            }
 
             // Zone B Center: 3-Part Prototype Titan Reactor + Locked Central Core
             Vector3 titanOrigin = new Vector3(0f, 0f, 60f);
@@ -311,8 +356,8 @@ namespace ScrapBreaker
             litMat.SetTexture("_BaseMap", ConfigurePaletteMap("albedo", true));
             litMat.SetTexture("_MetallicGlossMap", ConfigurePaletteMap("metallic_smooth", false));
             litMat.SetTexture("_EmissionMap", ConfigurePaletteMap("emission", true));
-            litMat.SetColor("_EmissionColor", Color.white * 2.2f);
-            litMat.SetFloat("_Smoothness", 1f);
+            litMat.SetColor("_EmissionColor", Color.white * 1.15f);
+            litMat.SetFloat("_Smoothness", 0.72f);
             litMat.SetFloat("_SmoothnessTextureChannel", 0f);
             litMat.EnableKeyword("_METALLICSPECGLOSSMAP");
             litMat.EnableKeyword("_EMISSION");
@@ -322,14 +367,17 @@ namespace ScrapBreaker
 
             volumeProfile = LoadOrCreateData<VolumeProfile>(SharedGenerated + "ColdNightVolume.asset");
             var bloom = GetOrAddVolumeSetting<Bloom>(volumeProfile);
-            bloom.threshold.Override(1.15f);
-            bloom.intensity.Override(0.42f);
-            bloom.scatter.Override(0.62f);
+            bloom.threshold.Override(1.35f);
+            bloom.intensity.Override(0.22f);
+            bloom.scatter.Override(0.58f);
             GetOrAddVolumeSetting<Tonemapping>(volumeProfile).mode.Override(TonemappingMode.ACES);
             var grade = GetOrAddVolumeSetting<ColorAdjustments>(volumeProfile);
-            grade.postExposure.Override(0.15f);
-            grade.contrast.Override(8f);
-            grade.saturation.Override(6f);
+            grade.postExposure.Override(0.08f);
+            grade.contrast.Override(12f);
+            grade.saturation.Override(-8f);
+            var vignette = GetOrAddVolumeSetting<Vignette>(volumeProfile);
+            vignette.intensity.Override(0.22f);
+            vignette.smoothness.Override(0.45f);
             foreach (var c in volumeProfile.components) EditorUtility.SetDirty(c);
         }
 
@@ -364,13 +412,17 @@ namespace ScrapBreaker
 
         static Material LoadOrCreateMaterial(string path, string shaderName)
         {
+            var shader = Shader.Find(shaderName);
+            if (!shader) throw new InvalidDataException("Missing shader: " + shaderName);
             var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
             if (!mat)
             {
-                var shader = Shader.Find(shaderName);
-                if (!shader) throw new InvalidDataException("Missing shader: " + shaderName);
                 mat = new Material(shader);
                 AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (mat.shader != shader)
+            {
+                mat.shader = shader;
             }
             EditorUtility.SetDirty(mat);
             return mat;

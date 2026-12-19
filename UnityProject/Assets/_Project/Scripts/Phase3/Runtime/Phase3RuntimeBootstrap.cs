@@ -75,16 +75,19 @@ namespace ScrapBreaker.Phase3
         readonly Dictionary<int,int> byId = new Dictionary<int,int>();
         readonly Vector3[] mounts = {new Vector3(0,1.7f,.35f),new Vector3(0,3.18f,1.1f),new Vector3(0,1.78f,.35f)};
         readonly GameObject[] toolViews = new GameObject[8];
-        readonly List<Phase3DamageCandidate> hits = new List<Phase3DamageCandidate>(192);
-        readonly List<Phase3DamageResult> results = new List<Phase3DamageResult>(192);
+        readonly List<Phase3DamageCandidate> hits = new List<Phase3DamageCandidate>(256);
+        readonly List<Phase3DamageResult> results = new List<Phase3DamageResult>(256);
         readonly RaycastHit[] surfaceHits = new RaycastHit[32];
         readonly Collider[] overlaps = new Collider[32];
         Camera eye;
         Transform head;
-        AudioSource sawAudio;
+        AudioSource sawAudio, pickupAudio, comboAudio;
         WorldZone zone;
-        int aim = -1;
+        int aim = -1, pickupCombo;
         float aimRange, recoil, charge, speed, pitch, look, elapsed, hover, nextRam;
+        float trauma, shakeClock, pickupComboUntil;
+        double hitStopUntil;
+        float preHitStopScale = 1f;
         Vector3 contact;
         bool weak, recalled, allowHubSale;
         Phase3Economy Money => state.economy;
@@ -343,6 +346,7 @@ namespace ScrapBreaker.Phase3
         {
             if (!ready) return;
             now = Time.unscaledTime;
+            TickHitStop();
             float dt = Mathf.Min(.1f,Time.deltaTime);
             if (Input.GetKeyDown(KeyCode.F5))
             {
@@ -369,6 +373,8 @@ namespace ScrapBreaker.Phase3
             else if (dt > 0) Simulate(dt);
 
             UpdateMusic(Time.unscaledDeltaTime);
+            TickTrauma(Time.unscaledDeltaTime);
+            if (!shop && !draft && !paused) TickFeedback(Time.unscaledDeltaTime);
             RefreshHUD();
         }
 
@@ -395,8 +401,12 @@ namespace ScrapBreaker.Phase3
             if (driving < 0 && Input.GetKeyDown(KeyCode.Q)) { clock.gadget = (clock.gadget+1)%4; Changed(); }
             TickTools(dt);
             TickStatus(dt);
+            long beforeDelivery = Money.wallet;
             TickDrones(dt);
             CollectAndSell();
+            // Drones and the player can settle together. Only actual proceeds get a dollar sign.
+            long paid = Money.wallet - beforeDelivery;
+            if (paid > 0) FloatText(new Vector2(-550,-224),"+$" + paid.ToString("N0"),Gold);
             Perks.EvaluateMilestones(Money.soldRawCount > 0, (float)cleared/state.parts.Count);
             UpdateDraft();
             SyncViews();
@@ -658,6 +668,21 @@ namespace ScrapBreaker.Phase3
                 float radius = Money.MagnetRadius * Perks.PickupRadiusMultiplier;
                 bool suction = !recalled && car != null && !car.recallLocked &&
                     (car.Spec.isHover || (car.Spec.supportsCompression && Input.GetMouseButton(1) && !suppressFire));
+                // Soft outer magnetic pull halo: draws nearby collectible nuggets visibly into the bag/vehicle before snapping in!
+                var targetInv = car == null ? Money.bag : (suction ? car.cargo : null);
+                if (targetInv != null && targetInv.FreeSlots > 0)
+                {
+                    float pullOuter = Mathf.Max(4.8f, (car == null ? radius : car.Spec.vacuumRadius) * 1.75f);
+                    float pullSqr = pullOuter * pullOuter;
+                    float pullStep = Mathf.Min(1f, Time.deltaTime) * 16f;
+                    Vector3 pullGoal = U(state.playerPos) + Vector3.up * .35f;
+                    for (int i = 0; i < state.groundPiles.Count; i++)
+                    {
+                        var pile = state.groundPiles[i];
+                        if (Vec3.SqrDistance(pile.position, state.playerPos) > pullSqr) continue;
+                        pile.position = V(Vector3.MoveTowards(U(pile.position), pullGoal, pullStep));
+                    }
+                }
                 int picked = HaulerDroneService.RunSameFrameCollection(state.playerPos,radius,car == null ? Money.bag : null,
                     suction,state.playerPos,car != null ? car.Spec.vacuumRadius : 0,car?.cargo,
                     null,state.groundPiles,Hub,ref state.nextBatchId,out int walked,out int driven,out _);
@@ -671,10 +696,12 @@ namespace ScrapBreaker.Phase3
                         singleDrone,state.groundPiles,Hub,ref state.nextBatchId,out _,out _,out _);
                 }
                 if (picked > 0) Changed();
+                if (walked+driven > 0) pendingPickup += walked+driven;
                 if (walked+driven > 0 && elapsed > nextPip)
                 {
-                    nextPip = elapsed+.1f;
-                    Sound((car?.cargo ?? Money.bag).FreeSlots == 0 ? sfxBagFull : sfxPickupPip);
+                    nextPip = elapsed+.075f;
+                    if ((car?.cargo ?? Money.bag).FreeSlots == 0) Sound(sfxBagFull);
+                    else PlayPickupPip();
                 }
             }
             else
@@ -693,7 +720,7 @@ namespace ScrapBreaker.Phase3
                 if (locked != car.unloadLock) Changed();
             }
             else if (!AtHub) allowHubSale = true;
-            else if ((allowHubSale || Input.GetKeyDown(KeyCode.F) || Input.GetKeyDown(KeyCode.E)) && Money.bag.TotalRawCount > 0)
+            else if ((allowHubSale || Input.GetKeyDown(KeyCode.E)) && Money.bag.TotalRawCount > 0)
                 sold = Money.SellInventory(Money.bag,Perks.oneShotSaleBonusPct);
             if (sold <= 0) return;
             Perks.oneShotSaleBonusPct = 0;
@@ -914,24 +941,35 @@ namespace ScrapBreaker.Phase3
         {
             if (hits.Count == 0) return false;
             bool frozen = false, refine = false;
+            Phase3PartState precisionTarget = null;
             for (int i = 0; i < hits.Count; i++)
             {
                 var h = hits[i];
                 frozen |= h.part.status.HasCryo;
+                if (h.isPrimary && h.hitWeakpoint) precisionTarget = h.part;
                 refine |= Perks.picked[5] && h.hitWeakpoint && (h.part.status.HasCryo || h.part.status.HasAcid);
             }
             Phase3DamageResolver.ResolveBatchInto(hits,level,type,source,budget,compressed,state.titan,results,
                 out bool advanced,out bool unlocked,deferTitanRefresh);
             if (results.Count == 0) return false;
-            bool anyBreak = false;
+            int broken = 0;
             for (int i = 0; i < results.Count; i++)
             {
                 var r = results[i];
                 var p = r.part;
+                // Only a resolved weak hit counts. Blocked rays, splash and acid ticks cannot fake it.
+                if (p == precisionTarget && elapsed >= nextWeakText)
+                {
+                    FloatAt(contact,"弱点!",Gold,-1);
+                    nextWeakText = elapsed+.23f;
+                }
                 if (r.droppedPieces > 0) Drop(r,refine && aim >= 0 && p == state.parts[aim]);
                 if (!r.broke) continue;
+                if (r.droppedPieces > 0)
+                    FloatAt(aim >= 0 && state.parts[aim] == p ? contact : U(p.position) + Vector3.up,
+                        Pieces(r.droppedPieces),Cyan,1);
                 Active(partTransforms[byId[p.id]].gameObject,false);
-                anyBreak = true;
+                broken++;
                 cleared++;
                 if (p.isTitanPart && !p.isTitanCore) { armorLeft--; Sound(sfxTitanPartDown); }
                 if (p.isTitanCore)
@@ -940,15 +978,22 @@ namespace ScrapBreaker.Phase3
                     Banner("泰坦核心已解构 · 主线完成，仍可继续清理废墟");
                 }
             }
-            if (anyBreak)
+            if (broken > 0)
             {
+                RegisterBreaks(broken);
                 Sound(sfxBreakBurst);
+                AddTrauma(.38f);
+                HitStop(.032f, .12f);
                 if (clock.sprintArmed) { clock.sprint = 15; clock.sprintArmed = false; }
             }
+            else if (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld)
+            {
+                AddTrauma(.12f);
+            }
             if (frozen && (type == DamageType.Blunt || type == DamageType.Explosive)) Sound(sfxCryoShatter);
-            if (advanced) Banner("下一组泰坦护甲已开放");
-            if (unlocked) { Sound(sfxTitanCoreUnlock); Banner("核心已暴露 · 仅限手持量子射线左键"); }
-            Changed(advanced || unlocked || state.titan.coreDestroyed && anyBreak);
+            if (advanced) { AddTrauma(.75f); HitStop(.065f, .08f); Banner("下一组泰坦护甲已开放"); }
+            if (unlocked) { AddTrauma(.85f); HitStop(.075f, .06f); Sound(sfxTitanCoreUnlock); Banner("核心已暴露 · 仅限手持量子射线左键"); }
+            Changed(advanced || unlocked || state.titan.coreDestroyed && broken > 0);
             return true;
         }
 
@@ -956,20 +1001,20 @@ namespace ScrapBreaker.Phase3
         {
             var p = result.part;
             int count = result.droppedPieces;
-            Vector3 pos = U(p.position);
-            if (Ground(pos,.7f,30,out Vector3 floor)) pos = floor;
-            pos.y += .13f;
-            // Keep one proxy per drop event, including a multi-package Quantum drop.
-            var pile = new GroundPile2 { pileId = state.nextPileId++, visualKind = result.produceCompressed ? 3 : p.pickupKind,
-                position = V(pos),stock = new BatchInventory(Mathf.Max(count,30)) };
-            if (refined)
-            {
-                pile.stock.batches.Add(ScrapBatch.CreateLoose(state.nextBatchId++,1,p.unitPrice,true));
-                count--;
-            }
-            if (count > 0) pile.stock.batches.Add(ScrapBatch.CreateLoose(state.nextBatchId++,count,p.unitPrice,false));
+            Vector3 origin = U(p.position);
             if (result.produceCompressed)
             {
+                Vector3 pos = origin;
+                if (Ground(pos,.7f,30,out Vector3 floor)) pos = floor;
+                pos.y += .13f;
+                var pile = new GroundPile2 { pileId = state.nextPileId++, visualKind = 3,
+                    position = V(pos), stock = new BatchInventory(Mathf.Max(count,30)) };
+                if (refined)
+                {
+                    pile.stock.batches.Add(ScrapBatch.CreateLoose(state.nextBatchId++,1,p.unitPrice,true));
+                    count--;
+                }
+                if (count > 0) pile.stock.batches.Add(ScrapBatch.CreateLoose(state.nextBatchId++,count,p.unitPrice,false));
                 // A 12-slot backpack must always be able to lift a whole quantum package.
                 if (Money.BagCapacity*2 < ScrapBatch.MaxCompressedRaw && pile.stock.TotalRawCount > Money.BagCapacity*2)
                 {
@@ -983,8 +1028,49 @@ namespace ScrapBreaker.Phase3
                     pile.stock = packed;
                 }
                 else CompressionService.CompressInventory(pile.stock,ref state.nextBatchId);
+                state.groundPiles.Add(pile);
+                return;
             }
-            state.groundPiles.Add(pile);
+
+            int first = state.groundPiles.Count;
+            AppendLooseDrops(state,p,count,refined);
+            for (int i = first; i < state.groundPiles.Count; i++)
+            {
+                var pile = state.groundPiles[i];
+                Vector3 pos = U(pile.position);
+                if (Ground(pos,1f,30f,out Vector3 floor)) pos = floor;
+                pos.y += .13f;
+                pile.position = V(pos);
+            }
+        }
+
+        // Shared by gameplay and the editor audit. Project onto terrain only after splitting.
+        public static void AppendLooseDrops(Phase3SaveSnapshot run,Phase3PartState p,int count,bool refined)
+        {
+            if (count <= 0) return;
+            int nuggets = count >= 12 ? 4 : count >= 5 ? 3 : count >= 2 ? 2 : 1;
+            int remaining = count;
+            for (int n = 0; n < nuggets; n++)
+            {
+                int share = remaining / (nuggets - n);
+                remaining -= share;
+                int pid = run.nextPileId++;
+                float ang = pid * 2.399963f; // Golden angle
+                float dist = nuggets == 1 ? 0f : 0.72f + 0.34f * (n % 3);
+                Vec3 pos = p.position;
+                pos.x = Math.Max(-128.5f,Math.Min(128.5f,pos.x + (float)Math.Cos(ang)*dist));
+                pos.z = Math.Max(-128.5f,Math.Min(128.5f,pos.z + (float)Math.Sin(ang)*dist));
+                var pile = new GroundPile2 { pileId = pid, visualKind = p.pickupKind, position = pos };
+                pile.stock.capacitySlots = Math.Max(share,30);
+                if (refined && n == 0)
+                {
+                    pile.stock.batches.Add(ScrapBatch.CreateLoose(run.nextBatchId++,1,p.unitPrice,true));
+                    share--;
+                }
+                if (share > 0)
+                    pile.stock.batches.Add(ScrapBatch.CreateLoose(run.nextBatchId++,share,p.unitPrice,false));
+                run.groundPiles.Add(pile);
+            }
         }
 
         void Deploy()
@@ -1085,6 +1171,7 @@ namespace ScrapBreaker.Phase3
                 Resolve(c.hardnessCap,DamageType.Explosive,DamageSourceKind.GadgetExplosive,1800*blastMult,false,true);
                 Pulse(U(c.fallbackPosition),3,range);
                 Sparks(U(c.fallbackPosition));
+                AddTrauma(.60f);
                 Sound(sfxC4Explode);
             }
             if (anyC4Detonated)
@@ -1119,6 +1206,14 @@ namespace ScrapBreaker.Phase3
             sawAudio.loop = true;
             sawAudio.clip = sfxSawLoop;
             sawAudio.volume = .6f;
+            pickupAudio = gameObject.AddComponent<AudioSource>();
+            pickupAudio.outputAudioMixerGroup = sfxSource.outputAudioMixerGroup;
+            pickupAudio.playOnAwake = false;
+            pickupAudio.spatialBlend = 0f;
+            comboAudio = gameObject.AddComponent<AudioSource>();
+            comboAudio.outputAudioMixerGroup = sfxSource.outputAudioMixerGroup;
+            comboAudio.playOnAwake = false;
+            comboAudio.spatialBlend = 0f;
             bgmSourceA.volume = bgmSourceB.volume = 0;
             // Reference the particle shader already included by the builder (also works in Player).
             beamMaterial = new Material(hitSparks.GetComponent<ParticleSystemRenderer>().sharedMaterial);
@@ -1136,10 +1231,62 @@ namespace ScrapBreaker.Phase3
                 beams[i] = line;
             }
         }
+        void OnDisable() => ResetImpact();
         void OnDestroy()
         {
+            RestoreHitStop();
             if (beamMaterial) Destroy(beamMaterial);
             if (font) Destroy(font);
+        }
+        void AddTrauma(float amount)
+        {
+            if (!impactEnabled) return;
+            trauma = Mathf.Clamp01(trauma + Mathf.Max(0f, amount));
+        }
+        void ResetImpact()
+        {
+            RestoreHitStop();
+            if (trauma > 0 && head)
+            {
+                Vector3 e = head.localEulerAngles;
+                head.localEulerAngles = new Vector3(e.x,e.y,0);
+            }
+            trauma = shakeClock = 0;
+        }
+        void TickTrauma(float unscaledDt)
+        {
+            if (trauma <= 0f || !head) return;
+            trauma = Mathf.Max(0f, trauma - 2.6f * unscaledDt);
+            shakeClock += unscaledDt * 32f;
+            float shake = trauma * trauma * 1.8f;
+            Vector3 e = head.localEulerAngles;
+            head.localEulerAngles = new Vector3(e.x, e.y, shake * Mathf.Sin(shakeClock * 1.1f));
+        }
+        void HitStop(float duration, float slow)
+        {
+            if (!impactEnabled || shop || draft || paused || duration <= 0f) return;
+            if (hitStopUntil <= 0d) preHitStopScale = Time.timeScale;
+            hitStopUntil = Math.Max(hitStopUntil, Time.realtimeSinceStartupAsDouble + duration);
+            Time.timeScale = Mathf.Min(Time.timeScale, Mathf.Max(0.02f, slow));
+        }
+        void TickHitStop()
+        {
+            if (hitStopUntil > 0d && Time.realtimeSinceStartupAsDouble >= hitStopUntil) RestoreHitStop();
+        }
+        void RestoreHitStop()
+        {
+            if (hitStopUntil <= 0d) return;
+            Time.timeScale = preHitStopScale;
+            hitStopUntil = 0d;
+        }
+        void PlayPickupPip()
+        {
+            if (!sfxPickupPip || !pickupAudio) return;
+            if (now <= pickupComboUntil) pickupCombo = Mathf.Min(10, pickupCombo + 1);
+            else pickupCombo = 0;
+            pickupComboUntil = now + .45f;
+            pickupAudio.pitch = 1f + pickupCombo * .052f;
+            pickupAudio.PlayOneShot(sfxPickupPip, .78f);
         }
         void Sound(AudioClip clip,float volume = 1)
         {
@@ -1188,6 +1335,7 @@ namespace ScrapBreaker.Phase3
         }
         void Orbital(Vector3 center)
         {
+            AddTrauma(.75f);
             Line(2,7,1.45f,1.1f);
             beams[2].SetPosition(0,center+Vector3.up*85);
             beams[2].SetPosition(1,center);
@@ -1217,7 +1365,7 @@ namespace ScrapBreaker.Phase3
             }
         }
 
-        void Proxy(int kind,Vector3 location)
+        void Proxy(int kind,Vector3 location,float yawDeg)
         {
             var list = pool[kind];
             int index = used[kind]++;
@@ -1228,7 +1376,7 @@ namespace ScrapBreaker.Phase3
                 list.Add(Instantiate(prefab,transform,false).transform);
             }
             var obj = list[index];
-            obj.position = location;
+            obj.SetPositionAndRotation(location, yawDeg != 0f ? Quaternion.Euler(0f, yawDeg, 0f) : Quaternion.identity);
             Active(obj.gameObject,true);
         }
         void SyncViews()
@@ -1258,11 +1406,13 @@ namespace ScrapBreaker.Phase3
             for (int i = 0; i < count; i++)
             {
                 var p = state.groundPiles[proxyIndices[i]];
-                Proxy(p.visualKind,U(p.position));
+                float bob = 0.08f * Mathf.Sin(elapsed * 3.2f + p.pileId);
+                float spin = (elapsed * 95f + p.pileId * 37f) % 360f;
+                Proxy(p.visualKind, U(p.position) + Vector3.up * bob, spin);
             }
             foreach (var d in state.drones)
-                Proxy(4,U(d.position) + Vector3.up*(d.phase == DronePhase.Idle ? 0 : 1.6f));
-            foreach (var c in state.activeC4s) Proxy(5,U(c.fallbackPosition));
+                Proxy(4,U(d.position) + Vector3.up*(d.phase == DronePhase.Idle ? 0 : 1.6f), 0f);
+            foreach (var c in state.activeC4s) Proxy(5,U(c.fallbackPosition), 0f);
             for (int k = 0; k < used.Length; k++)
                 for (int i = used[k]; i < pool[k].Count; i++)
                     Active(pool[k][i].gameObject,false);
@@ -1301,7 +1451,7 @@ namespace ScrapBreaker.Phase3
             Active(pausePanel,paused);
             Active(draftPanel,draft);
             Active(hud,!open);
-            if (open) { SawSound(false); charge = 0; }
+            if (open) { ResetImpact(); SawSound(false); charge = 0; }
             suppressFire = true;
         }
         void UpdateDraft()
@@ -1323,6 +1473,21 @@ namespace ScrapBreaker.Phase3
         void MenuInput()
         {
             bool click = Input.GetMouseButtonDown(0);
+            if (paused)
+            {
+                bool over = Hover(impactToggle);
+                impactToggle.color = over ? Gold : Ice;
+                if (over && click)
+                {
+                    impactEnabled = !impactEnabled;
+                    ResetImpact();
+                    impactToggle.text = ImpactLabel;
+                    PlayerPrefs.SetInt(ImpactPreference,impactEnabled ? 1 : 0);
+                    PlayerPrefs.Save();
+                    Sound(sfxUiClick);
+                }
+                return;
+            }
             if (draft)
             {
                 for (int i = 0; i < 3; i++)
@@ -1454,6 +1619,122 @@ namespace ScrapBreaker.Phase3
         int scanCount, lastUsed = -1, lastCap, lastCargo = -1, lastVehicle = -2, lastCapacity,
             lastDrones = -1, lastGadget = -1, lastCompleted = -1, lastLevel = -1, lastTool = -1;
         long lastCash = -1;
+        const string ImpactPreference = "ScrapBreaker.Phase3.Impact";
+        bool impactEnabled;
+        string ImpactLabel => impactEnabled ? "震动与顿帧：开" : "震动与顿帧：关";
+        Text impactToggle;
+
+        // Overlay coordinates are in HUD units, independent of the display's aspect ratio.
+        // Keep animation state outside the snapshot and leave the run's RNG untouched.
+        struct Popup
+        {
+            public Text text;
+            public CanvasGroup group;
+            public Vector2 origin;
+            public float life, drift;
+        }
+        const float PopupLife = .82f, ComboWindow = 3.5f;
+        readonly Popup[] popups = new Popup[12];
+        readonly string[] pieceLabels = new string[129];
+        string[] comboLabels;
+        Text comboLabel;
+        CanvasGroup comboGroup;
+        RectTransform hudRect;
+        int popupCursor, pendingPickup, streak;
+        float nextPickupText, nextWeakText, comboTime, nextComboSound;
+
+        void InitFeedback(Transform ui)
+        {
+            hudRect = (RectTransform)ui;
+            for (int i = 1; i < pieceLabels.Length; i++) pieceLabels[i] = "+" + i + " 件";
+            comboLabels = new string[state.parts.Count+1];
+            for (int i = 2; i < comboLabels.Length; i++) comboLabels[i] = "连拆 ×" + i;
+            for (int i = 0; i < popups.Length; i++)
+            {
+                Text t = Caption(ui,0,0,280,23,Ice);
+                t.fontStyle = FontStyle.Bold;
+                popups[i].text = t;
+                popups[i].group = t.gameObject.AddComponent<CanvasGroup>();
+                popups[i].group.alpha = 0;
+            }
+            var badge = Box(ui,0,132,160,42,Ink).transform;
+            Box(badge,-78,0,4,42,Gold);
+            comboLabel = Caption(badge,0,0,156,24,Gold);
+            comboGroup = badge.gameObject.AddComponent<CanvasGroup>();
+            comboGroup.alpha = 0;
+        }
+
+        string Pieces(int count) => count < pieceLabels.Length ? pieceLabels[count] : "+" + count + " 件";
+
+        void FloatAt(Vector3 world,string message,Color tint,int side)
+        {
+            Vector3 screen = eye.WorldToScreenPoint(world);
+            if (screen.z <= 0 || !eye.pixelRect.Contains(screen) ||
+                !RectTransformUtility.ScreenPointToLocalPointInRectangle(hudRect,screen,null,out Vector2 local)) return;
+            // Keep the reticle clear, including simultaneous weak-point and breakup feedback.
+            local.x = Mathf.Clamp(local.x + side*79,-615,615);
+            local.y = Mathf.Clamp(local.y + 29,-210,230);
+            FloatText(local,message,tint);
+        }
+
+        void FloatText(Vector2 origin,string message,Color tint)
+        {
+            ref Popup p = ref popups[popupCursor];
+            p.drift = (popupCursor%3 - 1)*17;
+            p.origin = origin;
+            p.life = PopupLife;
+            p.text.text = message;
+            p.text.color = tint;
+            p.text.rectTransform.anchoredPosition = origin;
+            p.group.alpha = 1;
+            popupCursor = (popupCursor+1)%popups.Length;
+        }
+
+        void RegisterBreaks(int broken)
+        {
+            streak = (comboTime > 0 ? streak : 0) + broken;
+            comboTime = ComboWindow;
+            if (streak < 2) return;
+            comboLabel.text = comboLabels[streak];
+            comboGroup.alpha = 1;
+            if (now < nextComboSound || !sfxSellTick) return;
+            nextComboSound = now+.12f;
+            comboAudio.pitch = 1.04f + Mathf.Min(streak-2,8)*.05f;
+            comboAudio.PlayOneShot(sfxSellTick,.38f);
+        }
+
+        void TickFeedback(float dt)
+        {
+            // Coalesce dense pickup streams, including the final partial batch after leaving a vein.
+            if (pendingPickup > 0 && now >= nextPickupText)
+            {
+                FloatText(new Vector2(-420,-224),Pieces(pendingPickup),Mint);
+                pendingPickup = 0;
+                nextPickupText = now+.18f;
+            }
+            for (int i = 0; i < popups.Length; i++)
+            {
+                ref Popup p = ref popups[i];
+                if (p.life <= 0) continue;
+                p.life = Mathf.Max(0,p.life-dt);
+                float remaining = p.life/PopupLife;
+                float rise = 1-remaining*remaining;
+                p.text.rectTransform.anchoredPosition = p.origin + new Vector2(p.drift,61)*rise;
+                p.group.alpha = Mathf.SmoothStep(0,1,remaining*1.9f);
+            }
+            if (comboTime <= 0) return;
+            comboTime = Mathf.Max(0,comboTime-dt);
+            if (streak < 2) return;
+            const float bounce = .24f;
+            if (comboTime + dt >= ComboWindow - bounce)
+            {
+                float t = Mathf.Clamp01((ComboWindow-comboTime)/bounce);
+                float scale = 1 + .19f*(1-t)*(1-t)*Mathf.Cos(t*6.28f);
+                comboGroup.transform.localScale = Vector3.one*scale;
+            }
+            if (comboTime < .32f) comboGroup.alpha = comboTime/.32f;
+        }
+
         static RectTransform Element(Transform parent,string name,float x,float y,float w,float h)
         {
             var rect = new GameObject(name,typeof(RectTransform)).GetComponent<RectTransform>();
@@ -1547,6 +1828,7 @@ namespace ScrapBreaker.Phase3
                 markers[i] = Caption(ui,0,0,132,18,Gold,"◇   稀土");
                 markers[i].gameObject.SetActive(false);
             }
+            InitFeedback(ui);
             shopPanel = Box(root,0,0,1250,668,Ink).gameObject;
             var terminal = shopPanel.transform;
             shopTitle = Caption(terminal,0,280,1204,25,Mint);
@@ -1568,10 +1850,13 @@ namespace ScrapBreaker.Phase3
                 cards[i] = Caption(button.transform,0,0,680,22,Ice,"",68);
             }
             Caption(draftPanel.transform,0,-177,730,17,Dim,"按 1 / 2 / 3 或点击选择    ·    本次改装在本局生效");
-            pausePanel = Box(root,0,0,760,254,Ink).gameObject;
-            Caption(pausePanel.transform,0,65,735,27,Cyan,"作业暂停");
-            Caption(pausePanel.transform,0,0,735,19,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
-            Caption(pausePanel.transform,0,-64,735,20,Mint,"F5 保存进度     /     ESC 恢复作业");
+            impactEnabled = PlayerPrefs.GetInt(ImpactPreference,1) != 0;
+            pausePanel = Box(root,0,0,760,316,Ink).gameObject;
+            Caption(pausePanel.transform,0,104,735,27,Cyan,"作业暂停");
+            Caption(pausePanel.transform,0,43,735,19,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
+            var toggle = Box(pausePanel.transform,0,-25,320,52,Steel);
+            impactToggle = Caption(toggle.transform,0,0,320,21,Ice,ImpactLabel,52);
+            Caption(pausePanel.transform,0,-100,735,20,Mint,"F5 保存进度     /     ESC 恢复作业");
             feedback = Caption(root,0,294,1150,21,Gold);
             saveWarning = Caption(root,0,321,1000,17,Gold,"只读试玩 · 原存档和备份已保留");
             saveWarning.gameObject.SetActive(readOnly);
