@@ -716,6 +716,47 @@ static class Phase3Rules
         reject("damage to locked armor", x => x.parts[3].hp = 99);
         reject("premature core unlock", x => { x.titan.coreUnlocked = true; x.parts[12].isLocked = false; });
         reject("false victory", x => x.victory = true);
+        reject("forged migratedDraftFloor above draftsIssued", x => x.migratedDraftFloor = x.perks.draftsIssued + 1);
+        reject("forged migratedDraftFloor on zero sales", x => {
+            var z = Decode(Encode(fresh));
+            z.migratedDraftFloor = 1;
+            Check(!z.Validate(template), "forged migratedDraftFloor zero sales");
+            x.migratedDraftFloor = -1;
+        });
+
+        // Lossless prefix-layout save expansion (e.g., 9,839 parts -> ~16,000 parts):
+        // preserves wallet, cleared parts, perks, vehicles, and strict conservation!
+        var expandedTemplate = new List<Phase3PartState>(template.Count + 12);
+        for (int i = 0; i < template.Count; i++) expandedTemplate.Add(template[i]);
+        for (int extra = 0; extra < 12; extra++)
+        {
+            expandedTemplate.Add(new Phase3PartState {
+                id = 5000 + extra, parentObjectId = 6000 + extra, zoneId = 1, requiredToolLevel = 1,
+                maxHp = 24, hp = 24, pieces = 3, unitPrice = 2, pickupKind = 0,
+                chunkIndex = WorldChunkGrid.GetChunkIndex(new Vec3(-40f + extra * 3f, 0f, -60f)),
+                displayName = "新增密堆 #" + extra, position = new Vec3(-40f + extra * 3f, 0f, -60f)
+            });
+        }
+        var migrated = Decode(payload);
+        Check(migrated.TryExpandFromPrefix(expandedTemplate), "lossless prefix save expansion succeeds");
+        Check(migrated.parts.Count == expandedTemplate.Count, "expanded part count matches new world");
+        Check(migrated.economy.wallet == s.economy.wallet && migrated.economy.soldRawCount == s.economy.soldRawCount,
+            "wallet and sold history preserved across expansion");
+        Check(migrated.perks.draftsIssued == s.perks.draftsIssued && migrated.migratedDraftFloor == s.perks.draftsIssued,
+            "earned milestone draft floor preserved across expansion");
+        Check(migrated.parts[13].hp == 0f && migrated.parts[template.Count].hp == 24f && migrated.parts[template.Count].paidMask == 0,
+            "original broken parts stay broken and new parts start intact");
+        Check(migrated.Validate(expandedTemplate), "expanded save passes full conservation check");
+
+        var tamperedOld = Decode(payload);
+        tamperedOld.economy.wallet += 1;
+        Check(!tamperedOld.TryExpandFromPrefix(expandedTemplate), "tampered old save rejected by prefix expansion");
+
+        var wrongPrefix = new List<Phase3PartState>(expandedTemplate);
+        wrongPrefix[0] = Phase3SaveSnapshot.FreshPart(expandedTemplate[0]);
+        wrongPrefix[0].id = 99999;
+        var mismatchedOld = Decode(payload);
+        Check(!mismatchedOld.TryExpandFromPrefix(wrongPrefix), "mismatched prefix layout rejected");
 
         string dir = Path.Combine(Path.GetTempPath(), "Scrap Phase3 " + Guid.NewGuid().ToString("N"));
         var storage = new Phase2AtomicSaveStorage(dir, "phase3_world.json");

@@ -71,7 +71,8 @@ namespace ScrapBreaker.Phase3
         BoxCollider unloadDeck;
         Phase2AtomicSaveStorage disk;
         bool ready, readOnly, dirty, urgent, manual, shop, paused, draft, suppressFire;
-        bool titleOpen = true, hasExistingSave, confirmNew;
+        bool titleOpen = true, hasExistingSave, confirmNew, migratedExpandedSave;
+        int migratedOldPartCount;
         Vector3 playCameraPosition;
         Quaternion playCameraRotation;
         float playFov, guideUntil;
@@ -201,18 +202,30 @@ namespace ScrapBreaker.Phase3
             var perks = s.perks;
             if (perks.firstSaleGranted != (e.soldRawCount > 0)) return false;
             int earned = (e.soldRawCount > 0 ? 1 : 0) + Math.Min(14, Mathf.FloorToInt(s.ComputeClearRatio()/.065f+.0001f));
-            if (perks.draftsIssued != earned) return false;
+            int expectedDrafts = Math.Max(s.migratedDraftFloor, earned);
+            if (perks.draftsIssued != expectedDrafts) return false;
             return true;
         }
 
         Phase3SaveSnapshot Read(string json)
         {
+            migratedExpandedSave = false;
+            migratedOldPartCount = 0;
             var s = JsonUtility.FromJson<Phase3SaveSnapshot>(json);
+            bool expanded = false;
+            int oldCount = 0;
+            if (s != null && s.parts != null && s.parts.Count > 0 && s.parts.Count < authoredTemplate.Count)
+            {
+                oldCount = s.parts.Count;
+                expanded = s.TryExpandFromPrefix(authoredTemplate);
+            }
             if (!ValidateSnapshot(s)) return null;
             var timers = new Timers();
             JsonUtility.FromJsonOverwrite(json,timers);
             if (!timers.Valid() || !timers.MatchesPerks(s.perks)) return null;
             clock = timers;
+            migratedExpandedSave = expanded;
+            migratedOldPartCount = oldCount;
             return s;
         }
 
@@ -451,6 +464,11 @@ namespace ScrapBreaker.Phase3
                 var loaded = disk.LoadWithBackup(Read);
                 hasExistingSave = loaded != null;
                 state = loaded ?? initial;
+                if (migratedExpandedSave)
+                {
+                    TryBackupBeforeExpansion(disk, migratedOldPartCount);
+                    Debug.Log($"Phase 3 已无损迁移旧档（{migratedOldPartCount} → {authoredTemplate.Count} 件），全部进度与资产完整保留。");
+                }
             }
             catch (Exception ex)
             {
@@ -517,6 +535,21 @@ namespace ScrapBreaker.Phase3
             Vector3 start = U(state.playerPos);
             UpdateChunks(state.playerPos,true);
             Physics.SyncTransforms();
+            if (migratedExpandedSave)
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    var car = state.vehicles[i];
+                    if (!car.owned) continue;
+                    var rot = Quaternion.Euler(0,car.yawDegrees,0);
+                    if (Obstructed(i,U(car.position),rot))
+                    {
+                        car.RecallToGarage();
+                        vehicleTransforms[i].SetPositionAndRotation(U(car.position),Quaternion.Euler(0,car.yawDegrees,0));
+                    }
+                }
+                Physics.SyncTransforms();
+            }
             if (!Inside(state.playerPos) || !SafeFoot(start,out start))
             {
                 start = spawn;
@@ -531,6 +564,18 @@ namespace ScrapBreaker.Phase3
             if (streamFocus.x != start.x || streamFocus.z != start.z) UpdateChunks(state.playerPos,true);
             allowHubSale = !AtHub;
             SyncViews();
+        }
+
+        static void TryBackupBeforeExpansion(Phase2AtomicSaveStorage storage, int oldCount)
+        {
+            if (storage == null || oldCount <= 0 || !File.Exists(storage.SavePath)) return;
+            try
+            {
+                string dir = Path.GetDirectoryName(storage.SavePath);
+                string dst = Path.Combine(dir, "phase3_world_pre_expand_" + oldCount + ".json");
+                if (!File.Exists(dst)) File.Copy(storage.SavePath, dst);
+            }
+            catch { }
         }
 
         // Only archives valid saves from an older map part count so map density updates never trap players in read-only mode.
@@ -631,6 +676,7 @@ namespace ScrapBreaker.Phase3
 
             state = fresh;
             clock = freshClock;
+            migratedExpandedSave = false;
             hasExistingSave = !readOnly;
             dirty = urgent = manual = weak = recalled = false;
             driving = nearest = aim = -1;
@@ -663,6 +709,7 @@ namespace ScrapBreaker.Phase3
             UpdateChunks(V(head.position + head.forward*35),true);
             feedback.text = "";
             titleStatus.text = readOnly ? "只读试玩 · 主档与备份均已保留，本次进度不会保存" :
+                migratedExpandedSave ? "地图已加密至 " + state.parts.Count.ToString("N0") + " 件 · 原有进度已完整保留" :
                 disk.RecoveredFromBackup ? "已从备份恢复进度" : "";
             Active(continueButton.transform.parent.gameObject,hasExistingSave);
             if (hasExistingSave)
@@ -684,7 +731,7 @@ namespace ScrapBreaker.Phase3
             eye.fieldOfView = playFov;
             if (!newRun) UpdateChunks(state.playerPos,true);
             if (driving < 0) Equip(state.equippedToolIndex);
-            if (!readOnly && disk.RecoveredFromBackup) Changed(true);
+            if (!readOnly && (disk.RecoveredFromBackup || migratedExpandedSave)) Changed(true);
             guideUntil = Money.soldRawCount == 0 && cleared == 0 ? elapsed + 16 : 0;
             UpdateDraft();
             SetCursor();
@@ -698,7 +745,7 @@ namespace ScrapBreaker.Phase3
         }
 
         const byte Visible = 1, Solid = 2, Cast = 4;
-        const int StreamBudget = 48;
+        const int StreamBudget = 96;
         const float CollisionRadius = 48;
         Phase3PartGrid grid;
         Phase3StatusList statusList;
@@ -869,7 +916,7 @@ namespace ScrapBreaker.Phase3
 
         void UpdateChunks(Vec3 focus, bool immediate = false)
         {
-            int frameBudget = driving >= 0 ? 84 : StreamBudget;
+            int frameBudget = driving >= 0 ? 160 : StreamBudget;
             if (budgetFrame != Time.frameCount) { budgetFrame = Time.frameCount; budgetLeft = frameBudget; }
             int mask = WorldChunkGrid.ComputeActiveChunkMask(focus);
             int changed = activeMask < 0 ? 65535 : mask ^ activeMask;
@@ -2260,9 +2307,11 @@ namespace ScrapBreaker.Phase3
         void ApplyQuality()
         {
             bool high = quality == 0, low = quality == 2;
-            viewRadius = high ? 84 : low ? 52 : 68;
-            castRadius = high ? 34 : low ? 16 : 24;
-            QualitySettings.lodBias = high ? 1.35f : low ? .72f : 1f;
+            // Full long-range visibility across the active 3x3 chunks so scrap piles are always clearly spotted from afar;
+            // GPU cost stays low via ultra-cheap LOD2 (no shadows) + near-only dynamic shadows + near-only colliders!
+            viewRadius = high ? 200 : low ? 115 : 165;
+            castRadius = high ? 36 : low ? 16 : 26;
+            QualitySettings.lodBias = high ? 1.25f : low ? .72f : 1.0f;
             QualitySettings.shadowDistance = high ? 72 : low ? 38 : 56;
             QualitySettings.antiAliasing = low ? 0 : 2;
             if (pipeline)

@@ -21,7 +21,7 @@
   - 15 次确定性种子三选一（含池耗尽后一次性兜底词条），支持完整历史重放校验。
 - **Cold Night Industrial Art & Layered Dynamic Audio（冷夜工业低模美学 + 分层动态音画）**
   - 32 件 Blender 倒角低模 GLB 资产搭载定制 `IndustrialPropPBR` 着色器（拉丝金属/哑光做旧质感、逐件随机风化、接触压暗、冷月菲涅尔边缘光与 GPU Instancing），配合解析导数三平面 `IndustrialWorldPBR`（雨湿沥青积水反光、混凝土接缝）、流动夜空与天际线、`VolumetricLightCone` 体积光锥、ACES 色调映射、2× MSAA + SMAA、半分辨率 Depth SSAO 与三档自动减面 LOD（LOD0/LOD1/LOD2）。
-  - 9,839 件高密度三层叠放废墟零件，支持抽底后重力连锁垮塌；32×32 零 GC 空间网格细粒度分帧流式渲染/碰撞/近距阴影 + 单线程后台分页原子存档；5 首全图平滑交叉淡入淡出连续 BGM 歌单 + 28 条工业打击/压缩/无人机/泰坦 SFX，经 `ColdNight.mixer` 与 `MasterCeiling` 限幅器输出。
+  - 16,462 件高密度壁对壁三至四层叠放废墟零件（支持旧版 9,839 件存档无损自动扩容迁移），支持抽底后重力连锁垮塌；32×32 零 GC 空间网格细粒度分帧流式渲染（远景全图可见 + 近距投影/碰撞）+ 单线程后台分页原子存档；5 首全图平滑交叉淡入淡出连续 BGM 歌单 + 28 条工业打击/压缩/无人机/泰坦 SFX，经 `ColdNight.mixer` 与 `MasterCeiling` 限幅器输出。
 - **Standalone Windows App & Strict Atomic Saves（独立 Windows 应用体验 + 严格守恒与原子双备份存档）**
   - 启动标题主菜单（继续存档 / 归档开新局 / 操作指南 / 主音量、震动顿帧与「高/均衡/流畅」三档画质 / `F3` 性能监视浮标 / 新手三步上手引导）与一键打包 `.exe` / 可分享 `.zip` 管线。
   - 原始零件数与基础价值全链路守恒（`Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts`），写临时文件后原子替换 `.bak`，自动归档跨版本布局旧档并支持双坏档只读保护。
@@ -64,13 +64,13 @@
 
 ## Automated Rule Tests / 自动化规则测试
 
-项目内置 3 套离线纯 C# 规则回归套件（总计 **13,455** 条检查断言）：
+项目内置 3 套离线纯 C# 规则回归套件（总计 **13,466** 条检查断言）：
 
 ```powershell
 # Phase 2 规则回归（86 条断言）
 powershell -ExecutionPolicy Bypass -File UnityProject/tools/tests/run_phase2_rules.ps1
 
-# Phase 3 规则回归（811 条断言）
+# Phase 3 规则回归（822 条断言）
 powershell -ExecutionPolicy Bypass -File UnityProject/tools/tests/run_phase3_rules.ps1
 ```
 

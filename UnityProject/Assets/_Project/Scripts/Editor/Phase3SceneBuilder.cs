@@ -387,6 +387,35 @@ namespace ScrapBreaker
             // Final Core: Towering Central Reactor Core (Lv.8 Quantum Handheld ONLY!)
             int coreId = SpawnPart(titanCorePrefab, titanCenter, 0f, 2.4f, 9000, 6, 8, 450000, 40, 4000, 2, "沉睡泰坦·终极核心", 4, true, false, true);
 
+            // =========================================================================
+            // ULTRA-DENSE INFILL & TOWERING MOUND PASS (Appended as IDs 9840+ so existing
+            // 9,839-part saves migrate 100% losslessly with exact prefix preservation!)
+            // Chunky 1.26x-1.40x scale + 3-4 high stacks close every alley & empty Hub flank!
+            // =========================================================================
+            // 1. T1 Staggered Alley Infill (closes every bare gap across South yard with towering mounds)
+            FillScrapField(-120.7f, 120.7f, -74.8f, -31.2f, 0f, 4.6f, 4.4f, 2, 1.35f, 1.32f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
+            // 2. T1 West & East Hub-Flanking Junkyard Basins (fills the previously bare asphalt flanks beside Hub!)
+            FillScrapField(-122f, -33.5f, -120f, -80f, 0f, 5.2f, 5.0f, 4, 1.55f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
+            FillScrapField(30.5f, 122f, -120f, -80f, 0f, 5.2f, 5.0f, 4, 1.55f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
+            // 3. Extra Dense Highway Shoulder Mounds right outside Hub North Arch
+            for (float z = -75.5f; z <= -30f; z += 3.2f)
+            {
+                SpawnCluster(new Vector3(-7.0f, 0f, z), 2, 1.35f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
+                SpawnCluster(new Vector3(7.0f, 0f, z), 2, 1.35f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
+            }
+            // 4. T2 Auto Garage Staggered Infill (Lv.2)
+            FillScrapField(-120.5f, -33.5f, -25.6f, 46.6f, 0f, 5.0f, 4.8f, 2, 1.65f, 1.32f, 2, 2, 130, 3, 8, 1, t2Prefabs, t2Labels, t2Wood, 2);
+            // 5. T3 Rust Steel Mill Staggered Infill (Lv.3 + Lv.4 + +4.5m Mezzanine)
+            FillScrapField(33.3f, 120.7f, -25.8f, -9.2f, 0f, 4.6f, 4.5f, 2, 1.55f, 1.32f, 3, 3, 380, 3, 32, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, 2);
+            FillScrapField(44.5f, 120.5f, 1.4f, 39.6f, 0f, 5.0f, 4.8f, 2, 1.65f, 1.35f, 3, 4, 720, 4, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
+            FillScrapField(66.2f, 99.8f, 13.1f, 26.9f, 4.5f, 4.4f, 4.2f, 2, 1.45f, 1.30f, 3, 4, 760, 4, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
+            // 6. T4 Heavy Shipyard Staggered Infill (Lv.5 + Lv.6 Drydock)
+            FillScrapField(-120.3f, -35.7f, 54.5f, 81.5f, 0f, 5.4f, 5.0f, 2, 1.75f, 1.36f, 4, 5, 1650, 4, 115, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, 2);
+            FillScrapField(-115.4f, -40.6f, 92.5f, 115.5f, 3.0f, 5.2f, 5.0f, 2, 1.75f, 1.38f, 4, 6, 2800, 5, 165, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, 2);
+            // 7. T5 Sunken Energy Pit Staggered Infill (Lv.6 + Lv.7 Deep Pit)
+            FillScrapField(36.6f, 120.4f, 62.4f, 86.6f, -8.0f, 5.2f, 4.8f, 2, 1.75f, 1.38f, 5, 6, 4800, 6, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 2);
+            FillScrapField(36.6f, 120.4f, 95.4f, 120.6f, -8.0f, 5.2f, 4.8f, 2, 1.85f, 1.40f, 5, 7, 8200, 8, 410, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, 3);
+
             // Configure initial snapshot template & vehicles
             boot.partTransforms = partTransforms.ToArray();
             boot.authoredTemplate = template;
@@ -916,7 +945,7 @@ namespace ScrapBreaker
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = Hex("111822");
-            RenderSettings.fogDensity = 0.0046f;
+            RenderSettings.fogDensity = 0.0028f;
 
             // Global sky reflection probe so brushed steel & rain-damp puddles reflect the moonlit sky cleanly
             var probeGo = new GameObject("World_SkyReflectionProbe");
@@ -984,19 +1013,20 @@ namespace ScrapBreaker
                 lg.animateCrossFading = true;
                 if (lod2Renderers.Count > 0)
                 {
+                    // Never cull scrap props at mid-range (0.002f ~= 350m): distant piles render via ultra-cheap LOD2 so the whole yard is readable!
                     lg.SetLODs(new[]
                     {
-                        new LOD(0.16f, lod0Renderers.ToArray()),
-                        new LOD(0.065f, lod1Renderers.ToArray()),
-                        new LOD(0.020f, lod2Renderers.ToArray())
+                        new LOD(0.14f, lod0Renderers.ToArray()),
+                        new LOD(0.055f, lod1Renderers.ToArray()),
+                        new LOD(0.002f, lod2Renderers.ToArray())
                     });
                 }
                 else
                 {
                     lg.SetLODs(new[]
                     {
-                        new LOD(0.14f, lod0Renderers.ToArray()),
-                        new LOD(0.020f, lod1Renderers.ToArray())
+                        new LOD(0.10f, lod0Renderers.ToArray()),
+                        new LOD(0.002f, lod1Renderers.ToArray())
                     });
                 }
                 lg.RecalculateBounds();

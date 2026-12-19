@@ -536,6 +536,7 @@ namespace ScrapBreaker.Phase3
         public Titan12System titan = new Titan12System();
         public Vec3 playerPos;
         public bool victory;
+        public int migratedDraftFloor;
 
         internal static Phase3PartState FreshPart(Phase3PartState source)
         {
@@ -590,6 +591,30 @@ namespace ScrapBreaker.Phase3
         }
         [ThreadStatic] static ValidationScratch validation;
 
+        // Losslessly expands a valid prefix save (e.g., 9,839 parts -> ~20,500 parts) without losing
+        // wallet, tools, vehicles, perks, or cleared progress, while preserving strict conservation.
+        public bool TryExpandFromPrefix(List<Phase3PartState> fullTemplate)
+        {
+            if (fullTemplate == null || parts == null || parts.Count <= 0 || parts.Count >= fullTemplate.Count)
+                return false;
+            if (economy == null || perks == null) return false;
+            int oldCount = parts.Count;
+            var prefix = new List<Phase3PartState>(oldCount);
+            for (int i = 0; i < oldCount; i++) prefix.Add(fullTemplate[i]);
+            if (!Validate(prefix)) return false;
+            int oldEarned = (economy.soldRawCount > 0 ? 1 : 0) +
+                Math.Min(14, (int)Math.Floor(ComputeClearRatio() / 0.065f + 0.0001f));
+            int expectedOld = Math.Max(migratedDraftFloor, oldEarned);
+            if (perks.firstSaleGranted != (economy.soldRawCount > 0) || perks.draftsIssued != expectedOld)
+                return false;
+            if (perks.draftsIssued > migratedDraftFloor)
+                migratedDraftFloor = perks.draftsIssued;
+            parts.Capacity = fullTemplate.Count;
+            for (int i = oldCount; i < fullTemplate.Count; i++)
+                parts.Add(FreshPart(fullTemplate[i]));
+            return Validate(fullTemplate);
+        }
+
         // Full conservation + tamper validation across Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts.
         public bool Validate(List<Phase3PartState> authoredTemplate)
         {
@@ -597,6 +622,8 @@ namespace ScrapBreaker.Phase3
             if (nextBatchId <= 0 || nextPileId <= 0 || nextChargeId <= 0 || nextDroneId <= 0) return false;
             if (economy == null || perks == null || perks.seed != runSeed || parts == null || authoredTemplate == null || titan == null)
                 return false;
+            if (migratedDraftFloor < 0 || migratedDraftFloor > Phase3PerkState.TotalMilestones) return false;
+            if (migratedDraftFloor > 0 && (economy.soldRawCount <= 0 || migratedDraftFloor > perks.draftsIssued)) return false;
             bool choseSale, choseHit, choseSprint;
             if (!perks.ReplayHistory(out choseSale, out choseHit, out choseSprint)) return false;
             if (parts.Count != authoredTemplate.Count) return false;
