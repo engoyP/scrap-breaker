@@ -115,12 +115,12 @@ Material:
     - _GlossMapScale: 0
     - _Glossiness: 0
     - _GlossyReflections: 0
-    - _Metallic: 0.2
+    - _Metallic: 0.1
     - _OcclusionStrength: 1
     - _Parallax: 0.005
     - _QueueOffset: 0
     - _ReceiveShadows: 1
-    - _Smoothness: 0.8
+    - _Smoothness: 0.55
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
     - _SrcBlend: 1
@@ -129,9 +129,9 @@ Material:
     - _WorkflowMode: 1
     - _ZWrite: 1
     m_Colors:
-    - _BaseColor: {r: 1, g: 0.62352943, b: 0.10980392, a: 1}
-    - _Color: {r: 1, g: 0.62352943, b: 0.10980389, a: 1}
-    - _EmissionColor: {r: 2.4, g: 1.4964707, b: 0.26352942, a: 2.4}
+    - _BaseColor: {r: 0.7666667, g: 0.5166667, b: 0.25333336, a: 0.85}
+    - _Color: {r: 0.76666665, g: 0.51666665, b: 0.25333333, a: 0.85}
+    - _EmissionColor: {r: 1.2176471, g: 0.8205883, b: 0.40235296, a: 1.35}
     - _SpecColor: {r: 0.19999996, g: 0.19999996, b: 0.19999996, a: 1}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
