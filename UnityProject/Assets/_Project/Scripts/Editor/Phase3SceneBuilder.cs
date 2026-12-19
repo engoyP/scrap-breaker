@@ -219,11 +219,11 @@ namespace ScrapBreaker
                 return myId;
             }
 
-            // Deterministic tightly-packed multi-prop cluster spawner with optional 2nd-tier vertical stack
+            // Deterministic tightly-packed multi-prop cluster spawner with 1-tier or 2-tier (3-high pyramid) vertical stacking!
             void SpawnCluster(
                 Vector3 center, int count, float radius, float baseScale,
                 int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
-                GameObject[] prefabs, string[] labels, bool[] woodFlags, bool allowStack = false)
+                GameObject[] prefabs, string[] labels, bool[] woodFlags, int stackTiers = 1)
             {
                 if (!IsClearForScrap(center)) return;
                 int clusterParent = nextParentId++;
@@ -233,33 +233,34 @@ namespace ScrapBreaker
                     if (k > 0)
                     {
                         float angle = clusterParent * 1.618f + (k - 1) * (Mathf.PI * 2f / Mathf.Max(1, count - 1));
-                        float r = radius * (0.78f + 0.22f * ((k + clusterParent) % 2));
+                        float r = radius * (0.74f + 0.26f * ((k + clusterParent) % 2));
                         pos.x = Mathf.Clamp(center.x + Mathf.Cos(angle) * r, -125.5f, 125.5f);
                         pos.z = Mathf.Clamp(center.z + Mathf.Sin(angle) * r, -125.5f, 125.5f);
                         if (!IsClearForScrap(pos)) continue;
                     }
                     int pIdx = (clusterParent + k) % prefabs.Length;
                     float yaw = (clusterParent * 37 + k * 63) % 360;
-                    float sc = baseScale * (k == 0 ? 1.05f : 0.92f + 0.08f * (k % 2));
+                    float sc = baseScale * (k == 0 ? 1.12f : 0.98f + 0.12f * (k % 2));
                     SpawnPart(prefabs[pIdx], pos, yaw, sc, clusterParent, zoneId, reqLvl,
                         hp, pieces, unitPrice, kind, labels[pIdx], -1, false, false, false, woodFlags[pIdx]);
                 }
-                if (allowStack)
+                for (int tier = 1; tier <= stackTiers; tier++)
                 {
-                    int topIdx = (clusterParent + count) % prefabs.Length;
-                    Vector3 stackPos = new Vector3(center.x, center.y + 1.04f * baseScale, center.z);
-                    float yaw = (clusterParent * 53 + 27) % 360;
-                    SpawnPart(prefabs[topIdx], stackPos, yaw, baseScale * 0.86f, clusterParent, zoneId, reqLvl,
+                    int topIdx = (clusterParent + count + tier) % prefabs.Length;
+                    Vector3 stackPos = new Vector3(center.x, center.y + (tier * 1.02f) * baseScale, center.z);
+                    float yaw = (clusterParent * 53 + tier * 41) % 360;
+                    float sc = baseScale * (tier == 1 ? 0.94f : 0.82f);
+                    SpawnPart(prefabs[topIdx], stackPos, yaw, sc, clusterParent, zoneId, reqLvl,
                         hp, pieces, unitPrice, kind, "堆叠·" + labels[topIdx], -1, false, false, false, woodFlags[topIdx]);
                 }
             }
 
-            // Continuous jittered grid filler: eliminates empty asphalt dead zones across the entire 260m world!
+            // Continuous jittered grid filler: wall-to-wall dense scrap mountains across the entire 260m world!
             void FillScrapField(
                 float xMin, float xMax, float zMin, float zMax, float y,
                 float stepX, float stepZ, int perCluster, float clusterRadius, float baseScale,
                 int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
-                GameObject[] prefabs, string[] labels, bool[] woodFlags, bool stackEveryOther)
+                GameObject[] prefabs, string[] labels, bool[] woodFlags, int maxStackTiers)
             {
                 int row = 0;
                 for (float z = zMin; z <= zMax + 0.01f; z += stepZ, row++)
@@ -268,12 +269,12 @@ namespace ScrapBreaker
                     for (float x = xMin; x <= xMax + 0.01f; x += stepX, col++)
                     {
                         int h = row * 73 + col * 137 + zoneId * 19;
-                        float jx = ((h % 11) - 5) * 0.24f;
-                        float jz = (((h / 11) % 11) - 5) * 0.24f;
+                        float jx = ((h % 9) - 4) * 0.22f;
+                        float jz = (((h / 9) % 9) - 4) * 0.22f;
                         Vector3 c = new Vector3(Mathf.Clamp(x + jx, xMin, xMax), y, Mathf.Clamp(z + jz, zMin, zMax));
-                        bool doStack = stackEveryOther && ((row + col) % 2 == 0);
+                        int tiers = maxStackTiers <= 0 ? 0 : (((row + col) % 3 == 0) ? maxStackTiers : 1);
                         SpawnCluster(c, perCluster, clusterRadius, baseScale, zoneId, reqLvl, hp, pieces, unitPrice, kind,
-                            prefabs, labels, woodFlags, doStack);
+                            prefabs, labels, woodFlags, tiers);
                     }
                 }
             }
@@ -282,62 +283,62 @@ namespace ScrapBreaker
             string[] t1Labels = { "工业木箱", "废弃轮胎堆", "锈蚀铁皮桶" };
             bool[] t1Wood = { true, false, false };
 
-            // --- T1 Light Yard (Lv.1): Immediate dense Hub exit clusters + continuous South/SW/SE scrap sea (~390 parts) ---
-            SpawnPart(cratePrefab, new Vector3(-2.0f, 0f, -76.5f), 6f, 1.05f, 1001, 1, 1, 28, 3, 5, 0, "起步木箱 A", -1, false, false, false, true);
-            SpawnPart(cratePrefab, new Vector3(2.0f, 0f, -76.5f), -8f, 1.05f, 1002, 1, 1, 28, 3, 5, 0, "起步木箱 B", -1, false, false, false, true);
-            SpawnPart(drumPrefab, new Vector3(-4.0f, 0f, -75.0f), 22f, 1.02f, 1003, 1, 1, 30, 3, 5, 0, "起步铁桶 A", -1, false, false, false, false);
-            SpawnPart(drumPrefab, new Vector3(4.0f, 0f, -75.0f), -18f, 1.02f, 1004, 1, 1, 30, 3, 5, 0, "起步铁桶 B", -1, false, false, false, false);
-            SpawnPart(tirePrefab, new Vector3(-2.8f, 0f, -72.8f), 40f, 1.0f, 1005, 1, 1, 30, 3, 5, 0, "起步轮胎堆 A", -1, false, false, false, false);
-            SpawnPart(tirePrefab, new Vector3(2.8f, 0f, -72.8f), -35f, 1.0f, 1006, 1, 1, 30, 3, 5, 0, "起步轮胎堆 B", -1, false, false, false, false);
-            SpawnPart(cratePrefab, new Vector3(-2.0f, 1.05f, -76.5f), 28f, 0.90f, 1001, 1, 1, 26, 3, 5, 0, "堆叠·起步木箱 A", -1, false, false, false, true);
-            SpawnPart(cratePrefab, new Vector3(2.0f, 1.05f, -76.5f), -24f, 0.90f, 1002, 1, 1, 26, 3, 5, 0, "堆叠·起步木箱 B", -1, false, false, false, true);
+            // --- T1 Light Yard (Lv.1): Wall-to-wall packed scrap mountains right outside Hub gate! ---
+            SpawnPart(cratePrefab, new Vector3(-2.0f, 0f, -76.5f), 6f, 1.10f, 1001, 1, 1, 22, 3, 2, 0, "起步木箱 A", -1, false, false, false, true);
+            SpawnPart(cratePrefab, new Vector3(2.0f, 0f, -76.5f), -8f, 1.10f, 1002, 1, 1, 22, 3, 2, 0, "起步木箱 B", -1, false, false, false, true);
+            SpawnPart(drumPrefab, new Vector3(-3.8f, 0f, -75.0f), 22f, 1.08f, 1003, 1, 1, 24, 3, 2, 0, "起步铁桶 A", -1, false, false, false, false);
+            SpawnPart(drumPrefab, new Vector3(3.8f, 0f, -75.0f), -18f, 1.08f, 1004, 1, 1, 24, 3, 2, 0, "起步铁桶 B", -1, false, false, false, false);
+            SpawnPart(tirePrefab, new Vector3(-2.6f, 0f, -72.8f), 40f, 1.06f, 1005, 1, 1, 24, 3, 2, 0, "起步轮胎堆 A", -1, false, false, false, false);
+            SpawnPart(tirePrefab, new Vector3(2.6f, 0f, -72.8f), -35f, 1.06f, 1006, 1, 1, 24, 3, 2, 0, "起步轮胎堆 B", -1, false, false, false, false);
+            SpawnPart(cratePrefab, new Vector3(-2.0f, 1.12f, -76.5f), 28f, 0.96f, 1001, 1, 1, 20, 3, 2, 0, "堆叠·起步木箱 A", -1, false, false, false, true);
+            SpawnPart(cratePrefab, new Vector3(2.0f, 1.12f, -76.5f), -24f, 0.96f, 1002, 1, 1, 20, 3, 2, 0, "堆叠·起步木箱 B", -1, false, false, false, true);
 
-            // Wall-to-wall ultra-dense T1 scrap sea covering entire South / SW / SE yard (6.4m grid, 4 props + stacks!)
-            FillScrapField(-122f, 122f, -76f, -30f, 0f, 6.4f, 6.0f, 4, 1.95f, 1.04f, 1, 1, 32, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
-            // Extra roadside scrap walls hugging BOTH sides of Central South Highway right out of the Hub gate!
-            for (float z = -76f; z <= -30f; z += 4.2f)
+            // Shoulder-to-shoulder T1 scrap sea covering South / SW / SE yard (4.5m grid, 5 props + 2-3 high pyramid stacks!)
+            FillScrapField(-123f, 123f, -77f, -29f, 0f, 4.6f, 4.4f, 5, 1.55f, 1.12f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
+            // Extra dense scrap walls right along Central South Highway shoulders!
+            for (float z = -76f; z <= -29f; z += 3.2f)
             {
-                SpawnCluster(new Vector3(-5.0f, 0f, z), 3, 1.45f, 1.02f, 1, 1, 30, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
-                SpawnCluster(new Vector3(5.0f, 0f, z), 3, 1.45f, 1.02f, 1, 1, 30, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
+                SpawnCluster(new Vector3(-4.4f, 0f, z), 3, 1.25f, 1.08f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
+                SpawnCluster(new Vector3(4.4f, 0f, z), 3, 1.25f, 1.08f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
             }
 
-            // --- T2 Auto Garage (West, Lv.2): Wall-to-wall dense wrecked car & salvage sea (~650 parts) ---
+            // --- T2 Auto Garage (West, Lv.2): Bumper-to-bumper wrecked car & stacked salvage sea ---
             GameObject[] t2Prefabs = { carPrefab, tirePrefab, drumPrefab, genPrefab, cratePrefab };
             string[] t2Labels = { "报废轿车", "汽修轮胎堆", "机油废桶", "柴油发电机", "汽修零件箱" };
             bool[] t2Wood = { false, false, false, false, true };
-            FillScrapField(-122f, -32f, -28f, 48f, 0f, 6.6f, 6.2f, 4, 2.1f, 1.04f, 2, 2, 175, 4, 12, 1, t2Prefabs, t2Labels, t2Wood, true);
+            FillScrapField(-123f, -31f, -28f, 49f, 0f, 5.0f, 4.8f, 5, 1.75f, 1.12f, 2, 2, 130, 3, 8, 1, t2Prefabs, t2Labels, t2Wood, 2);
 
-            // --- T3 Rust Steel Mill (East, Lv.3 outer + Lv.4 furnace floor & +4.5m upper deck: ~620 parts) ---
+            // --- T3 Rust Steel Mill (East, Lv.3 outer + Lv.4 furnace floor & +4.5m upper deck) ---
             GameObject[] t3Lv3Prefabs = { girderPrefab, drumPrefab, genPrefab };
             string[] t3Lv3Labels = { "炼钢外围钢梁", "重型废料桶组", "废弃鼓风机" };
             bool[] t3Wood = { false, false, false };
-            FillScrapField(32f, 122f, -28f, -8f, 0f, 6.2f, 5.8f, 4, 2.0f, 1.08f, 3, 3, 500, 6, 42, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, true);
+            FillScrapField(31f, 123f, -28f, -7f, 0f, 4.6f, 4.5f, 5, 1.65f, 1.15f, 3, 3, 380, 4, 32, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, 2);
 
             GameObject[] t3Lv4Prefabs = { girderPrefab, genPrefab, girderPrefab };
             string[] t3Lv4Labels = { "重型高炉钢构", "高炉配电模块", "轧钢支撑梁" };
-            FillScrapField(44f, 122f, 0f, 42f, 0f, 6.6f, 6.2f, 4, 2.1f, 1.14f, 3, 4, 920, 7, 68, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, true);
-            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, wall-to-wall stacked steel trusses!)
-            FillScrapField(65f, 101f, 12f, 28f, 4.5f, 5.5f, 5.4f, 3, 1.75f, 1.10f, 3, 4, 980, 7, 68, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, true);
+            FillScrapField(42f, 123f, -1f, 42f, 0f, 5.0f, 4.8f, 5, 1.75f, 1.20f, 3, 4, 720, 5, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
+            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, packed steel trusses!)
+            FillScrapField(64f, 102f, 11f, 29f, 4.5f, 4.4f, 4.2f, 4, 1.50f, 1.15f, 3, 4, 760, 5, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
 
-            // --- T4 Heavy Shipyard (North-West, Lv.5 lower + Lv.6 +3.0m drydock: ~540 parts) ---
+            // --- T4 Heavy Shipyard (North-West, Lv.5 lower + Lv.6 +3.0m drydock) ---
             GameObject[] t4Lv5Prefabs = { excavatorPrefab, girderPrefab, genPrefab };
             string[] t4Lv5Labels = { "报废重型挖掘机", "船坞重钢梁", "船用柴油机组" };
-            FillScrapField(-122f, -34f, 52f, 84f, 0f, 7.0f, 6.4f, 4, 2.25f, 1.16f, 4, 5, 2100, 9, 155, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, true);
+            FillScrapField(-123f, -33f, 52f, 84f, 0f, 5.4f, 5.0f, 5, 1.90f, 1.22f, 4, 5, 1650, 6, 115, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, 1);
 
             GameObject[] t4Lv6Prefabs = { excavatorPrefab, girderPrefab, transformerPrefab };
             string[] t4Lv6Labels = { "干船坞龙门残骸", "船体装甲桁架", "港口变电箱" };
-            FillScrapField(-118f, -38f, 90f, 118f, 3.0f, 6.8f, 6.4f, 4, 2.2f, 1.20f, 4, 6, 3500, 10, 210, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, true);
+            FillScrapField(-118f, -38f, 90f, 118f, 3.0f, 5.2f, 5.0f, 5, 1.85f, 1.25f, 4, 6, 2800, 7, 165, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, 1);
 
-            // --- T5 Sunken Energy Pit (North-East, Lv.6 rim/flanks + Lv.7 deep pit floor: ~580 parts) ---
+            // --- T5 Sunken Energy Pit (North-East, Lv.6 rim/flanks + Lv.7 deep pit floor) ---
             GameObject[] t5Lv6Prefabs = { transformerPrefab, girderPrefab, genPrefab };
             string[] t5Lv6Labels = { "高压变电站节点", "深坑电缆桁架", "稳压电容柜" };
-            FillScrapField(34f, 122f, 49f, 50.5f, 0f, 6.0f, 4.5f, 3, 1.85f, 1.20f, 5, 6, 5600, 14, 300, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, true);
-            FillScrapField(35f, 123f, 60f, 89f, -8.0f, 6.6f, 6.2f, 4, 2.15f, 1.22f, 5, 6, 6000, 14, 300, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, true);
+            FillScrapField(34f, 123f, 49f, 50.5f, 0f, 4.8f, 4.0f, 4, 1.60f, 1.22f, 5, 6, 4400, 10, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 1);
+            FillScrapField(34f, 123f, 60f, 89f, -8.0f, 5.2f, 4.8f, 5, 1.85f, 1.25f, 5, 6, 4800, 10, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 1);
 
             GameObject[] t5Lv7Prefabs = { transformerPrefab, armorWingPrefab, transformerPrefab, girderPrefab };
             string[] t5Lv7Labels = { "深坑超高压能源阵", "深坑机甲装甲残骸", "高能反应堆电容", "超导支撑骨架" };
             bool[] t5Wood = { false, false, false, false };
-            FillScrapField(35f, 123f, 93f, 123f, -8.0f, 6.6f, 6.2f, 4, 2.25f, 1.25f, 5, 7, 10000, 18, 520, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, true);
+            FillScrapField(34f, 123f, 93f, 123f, -8.0f, 5.2f, 4.8f, 5, 1.95f, 1.28f, 5, 7, 8200, 12, 410, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, 2);
 
             // --- T6 Center Titan Reactor Plaza (Y = +2.5m, center (0, 2.5, 14): 12 Parts in 4 Locked Groups + Quantum-Only Core!) ---
             Vector3 titanCenter = new Vector3(0f, 2.5f, 14f);

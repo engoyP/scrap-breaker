@@ -208,7 +208,7 @@ namespace ScrapBreaker.Phase3
         void Changed(bool important = false)
         {
             if (readOnly) return;
-            if (!dirty) due = Time.unscaledTime + 12;
+            if (!dirty) due = Time.unscaledTime + 20;
             dirty = true;
             urgent |= important;
         }
@@ -1381,6 +1381,7 @@ namespace ScrapBreaker.Phase3
                     Sound(p.isWood ? sfxHitWood : sfxHitMetal, .55f);
                     Changed();
                     fallingParts[k] = fallingParts[--fallingCount];
+                    EnqueueUnsupportedAbove(wp);
                 }
             }
         }

@@ -53,8 +53,8 @@ namespace ScrapBreaker
                   b.hubTransform.GetComponent<Collider>() && b.unloadPlatformTransform.GetComponent<Collider>() &&
                   sparksRenderer && sparksRenderer.sharedMaterial,
                 "hub, unload deck and hit sparks");
-            Check(b.state != null && b.authoredTemplate != null && b.authoredTemplate.Count >= 2500,
-                "initial state and 2500+ wall-to-wall ultra-dense authored parts");
+            Check(b.state != null && b.authoredTemplate != null && b.authoredTemplate.Count >= 6000,
+                "initial state and 6000+ massive Scrap-Mountain authored parts");
             CheckModels(b);
             CheckAudio(b);
             CheckLayout(b);
