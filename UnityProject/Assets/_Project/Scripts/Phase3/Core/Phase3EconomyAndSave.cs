@@ -531,7 +531,11 @@ namespace ScrapBreaker.Phase3
                     p.isTitanPart != t.isTitanPart || p.isTitanCore != t.isTitanCore || p.isWood != t.isWood)
                     return false;
                 if (!p.isTitanPart && !p.isTitanCore && p.isLocked != t.isLocked) return false;
-                if (!Vec3.IsFinite(p.position) || Vec3.Distance(p.position, t.position) > 0.02f) return false;
+                if (!Vec3.IsFinite(p.position) ||
+                    Math.Abs(p.position.x - t.position.x) > 0.02f ||
+                    Math.Abs(p.position.z - t.position.z) > 0.02f ||
+                    p.position.y > t.position.y + 0.02f ||
+                    p.position.y < -9.0f) return false;
                 if (float.IsNaN(p.hp) || float.IsInfinity(p.hp) || p.hp < 0f || p.hp > p.maxHp) return false;
                 if (!Phase2PartState.IsPaidMaskConsistent(p.hp, p.maxHp, p.paidMask)) return false;
                 if (p.status == null || !p.status.Valid) return false;

@@ -130,24 +130,23 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 // Subtle height-based ground grime on vertical walls/pillars
                 float wallWear = (1.0 - absN.y) * saturate(1.0 - abs(posWS.y) * 0.25) * 0.28;
 
-                // Albedo with macro weathering, micro surface grit, and panel seams
-                float wearMask = saturate(macro * 0.72 + grain * 0.28 + wallWear);
+                // Albedo with macro weathering, smooth surface grit, and panel seams
+                float wearMask = saturate(macro * 0.78 + grain * 0.22 + wallWear);
                 half3 albedo = lerp(_BaseColor.rgb, _AltColor.rgb, wearMask);
-                albedo *= (0.86 + fine * 0.22);
-                albedo *= (1.0 - seam * 0.42);
+                albedo *= (0.93 + fine * 0.11);
+                albedo *= (1.0 - seam * 0.36);
 
                 // Physically grounded roughness/metallic breakup (eliminates uniform plastic specular!)
-                // Damp/worn patches catch subtle grazing moonlight while rusted/dusty patches stay matte.
                 half patchGloss = smoothstep(0.42, 0.74, 1.0 - macro) * _SmoothnessVar;
-                half smoothness = saturate(_Smoothness + patchGloss - grain * 0.14 - seam * 0.25);
-                half metallic = saturate(_Metallic * (1.0 - wearMask * 0.45));
+                half smoothness = saturate(_Smoothness + patchGloss - grain * 0.12 - seam * 0.22);
+                half metallic = saturate(_Metallic * (1.0 - wearMask * 0.40));
 
-                // Derivative-free analytic world-space normal perturbation from micro-grain + seams
-                float eps = 0.06;
-                float hC = grain * 0.65 + fine * 0.35 - seam * 0.55;
-                float hX = Fbm3((uv + float2(eps, 0.0)) * _GrainScale) * 0.65 + ValueNoise((uv + float2(eps, 0.0)) * (_GrainScale * 4.5)) * 0.35 - SeamMask((uv + float2(eps, 0.0)) * _PanelScale) * _SeamStrength * 0.55;
-                float hY = Fbm3((uv + float2(0.0, eps)) * _GrainScale) * 0.65 + ValueNoise((uv + float2(0.0, eps)) * (_GrainScale * 4.5)) * 0.35 - SeamMask((uv + float2(0.0, eps)) * _PanelScale) * _SeamStrength * 0.55;
-                float2 dH = float2(hC - hX, hC - hY) * (_BumpStrength * 2.2);
+                // Derivative-free analytic world-space normal perturbation (softened to avoid close-up pixel noise)
+                float eps = 0.09;
+                float hC = grain * 0.85 + fine * 0.15 - seam * 0.50;
+                float hX = Fbm3((uv + float2(eps, 0.0)) * _GrainScale) * 0.85 + ValueNoise((uv + float2(eps, 0.0)) * (_GrainScale * 4.5)) * 0.15 - SeamMask((uv + float2(eps, 0.0)) * _PanelScale) * _SeamStrength * 0.50;
+                float hY = Fbm3((uv + float2(0.0, eps)) * _GrainScale) * 0.85 + ValueNoise((uv + float2(0.0, eps)) * (_GrainScale * 4.5)) * 0.15 - SeamMask((uv + float2(0.0, eps)) * _PanelScale) * _SeamStrength * 0.50;
+                float2 dH = float2(hC - hX, hC - hY) * (_BumpStrength * 1.25);
 
                 float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) :
                                 (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) : float3(dH.x, dH.y, 0.0));

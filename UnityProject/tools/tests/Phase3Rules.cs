@@ -52,7 +52,7 @@ static class Phase3Rules
     {
         string[] models = { "Hammer", "CircularSaw", "PneumaticBreaker", "ThermalTorch",
                             "SonicResonator", "PlasmaCutter", "MagnetCannon", "QuantumRay" };
-        int[] prices = { 0, 420, 2400, 9500, 32000, 110000, 360000, 1100000 };
+        int[] prices = { 0, 1200, 6500, 24000, 78000, 260000, 820000, 2400000 };
         var e = new Phase3Economy();
         Check(Phase3Catalog.Tools.Length == 8 && e.highestToolLevel == 1, "free hammer and eight slots");
         for (int i = 0; i < models.Length; i++)
@@ -82,7 +82,7 @@ static class Phase3Rules
             Check(part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 6 && part.paidMask == 15 &&
                   part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 0, label + " final payout only once");
         }
-        Check(e.spentTotal == 1614320 && !e.BuyNextTool() && Phase3Catalog.GetNextMilestoneToolPrice(8) == 0,
+        Check(e.spentTotal == 3589700 && !e.BuyNextTool() && Phase3Catalog.GetNextMilestoneToolPrice(8) == 0,
               "total tool spend and terminal state");
         Check(Phase3Catalog.Tools[7].secondaryCooldown == 25 && Phase3Catalog.Tools[7].damageType == DamageType.Quantum,
               "quantum orbital timer");
@@ -93,7 +93,7 @@ static class Phase3Rules
         Check(p.EffectiveHardness == 4 && p.hp == 100, "acid and piercing never double bypass");
         p.ApplyHit(4, 20, DamageType.Blunt, DamageSourceKind.ToolNormal, true);
         Check(p.hp == 60, "weak point plus cryo capped at x2");
-        e.wallet = 250000;
+        e.wallet = 500000;
         for (int i = 0; i < 6; i++) Check(e.BuyBagUpgrade() && e.bag.capacitySlots == e.BagCapacity, "bag tier " + i);
         for (int i = 0; i < 4; i++) Check(e.BuyMagnetUpgrade(), "magnet tier " + i);
         for (int i = 0; i < 3; i++) Check(e.BuySortingUpgrade(), "sorting tier " + i);
@@ -126,7 +126,7 @@ static class Phase3Rules
     static void Vehicles()
     {
         Check(VehicleCatalog.Specs.Length == 3, "three vehicles");
-        int[] prices = { 1200, 18000, 140000 };
+        int[] prices = { 3200, 45000, 320000 };
         int[] maxSlots = { 280, 750, 1500 };
         for (int i = 0; i < 3; i++)
         {
@@ -137,7 +137,7 @@ static class Phase3Rules
             Check(v.GetMountedDrillLevel(8) == (i == 1 ? 6 : 0) && v.GetMountedDrillLevel(4) == (i == 1 ? 4 : 0),
                   v.kind + " drill capped by ownership and level 6");
             Check(v.Spec.isHover == (i == 2) && (i != 2 || v.Spec.vacuumRadius == 14), v.kind + " wake");
-            e.wallet = 300000;
+            e.wallet = 600000;
             Check(e.BuyVehicleCargoUpgrade(v) && e.BuyVehicleCargoUpgrade(v) && !e.BuyVehicleCargoUpgrade(v) &&
                   v.cargo.capacitySlots == maxSlots[i] && v.Valid, v.kind + " cargo tiers");
             int next = 2;
@@ -207,7 +207,7 @@ static class Phase3Rules
         plate.status.ApplyAcid(8);
         plate.ApplyHit(6, 100, DamageType.Blunt, DamageSourceKind.VehicleAttachment, true, true);
         Check(plate.EffectiveHardness == 7 && plate.hp == 100, "acid plus drill cannot bypass Titan armor");
-        s.economy.startingGrant = s.economy.wallet = 1614320;
+        s.economy.startingGrant = s.economy.wallet = 3589700;
         for (int level = 2; level <= 8; level++) Check(s.economy.BuyNextTool(), "Titan test setup Lv." + level);
 
         // Every blast names all plates, the core and duplicate contacts. Reversing input must not spill damage.
@@ -463,7 +463,7 @@ static class Phase3Rules
     {
         var s = Fresh();
         var e = s.economy;
-        e.wallet = e.startingGrant = 250000;
+        e.wallet = e.startingGrant = 600000;
         Check(e.BuyNextTool() && e.BuySortingUpgrade() && e.BuyGadget(Phase2Gadget.C4), "purchase setup");
         s.equippedToolIndex = 1;
         for (int i = 0; i < 3; i++) Check(e.BuyVehicle(s.vehicles[i]), "vehicle purchase " + i);
@@ -534,7 +534,11 @@ static class Phase3Rules
         reject("out of bounds", x => x.playerPos.z = 140);
         reject("missing part", x => x.parts.RemoveAt(4));
         reject("reordered parts", x => x.parts.Reverse());
-        reject("moved part", x => x.parts[13].position.x += 1);
+        reject("moved part horizontally", x => x.parts[13].position.x += 1);
+        reject("lifted part upward", x => x.parts[13].position.y += 0.5f);
+        var settled = Decode(payload);
+        settled.parts[13].position.y = -0.5f; // Stacked prop settled down under gravity
+        Check(settled.Validate(template), "allow downward gravity settle on stacked parts");
         reject("hardness", x => x.parts[13].requiredToolLevel++);
         reject("unit price", x => x.parts[13].unitPrice++);
         reject("HP NaN", x => x.parts[14].hp = float.NaN);

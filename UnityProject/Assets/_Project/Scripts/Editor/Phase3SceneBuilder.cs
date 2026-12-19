@@ -166,8 +166,8 @@ namespace ScrapBreaker
                 if (Mathf.Abs(x) > 125.5f || Mathf.Abs(z) > 125.5f) return false;
                 // Hub apron, garages, unload deck & spawn safe zone
                 if (x >= -30f && x <= 27f && z >= -116f && z <= -78f) return false;
-                // Central North-South exit highway clear driving lane (scrap hugs shoulders right at x = +-6m!)
-                if (x >= -4.8f && x <= 4.8f && z >= -78f && z <= -27f) return false;
+                // Central North-South exit highway narrow passable lane (dense scrap walls press right up to x = +-4.5m!)
+                if (x >= -2.8f && x <= 2.8f && z >= -78f && z <= -27f) return false;
                 // T6 Titan Plaza deck footprint
                 if (x >= -29f && x <= 29f && z >= -15f && z <= 43f) return false;
                 // All 8 driveable ramps with generous 3.8m lateral clearance (guarantees Phase3Validation 8-ramp pass)
@@ -292,52 +292,52 @@ namespace ScrapBreaker
             SpawnPart(cratePrefab, new Vector3(-2.0f, 1.05f, -76.5f), 28f, 0.90f, 1001, 1, 1, 26, 3, 5, 0, "堆叠·起步木箱 A", -1, false, false, false, true);
             SpawnPart(cratePrefab, new Vector3(2.0f, 1.05f, -76.5f), -24f, 0.90f, 1002, 1, 1, 26, 3, 5, 0, "堆叠·起步木箱 B", -1, false, false, false, true);
 
-            // Dense continuous T1 scrap sea covering entire South / SW / SE yard (7.8m cluster grid, 4 props + stacks!)
-            FillScrapField(-120f, 120f, -74f, -34f, 0f, 9.0f, 8.2f, 3, 2.0f, 1.04f, 1, 1, 34, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
-            // Extra roadside scrap shoulders flanking Central South Highway so walking out of Hub is wall-to-wall salvage!
-            for (float z = -72f; z <= -34f; z += 5.5f)
+            // Wall-to-wall ultra-dense T1 scrap sea covering entire South / SW / SE yard (6.4m grid, 4 props + stacks!)
+            FillScrapField(-122f, 122f, -76f, -30f, 0f, 6.4f, 6.0f, 4, 1.95f, 1.04f, 1, 1, 32, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
+            // Extra roadside scrap walls hugging BOTH sides of Central South Highway right out of the Hub gate!
+            for (float z = -76f; z <= -30f; z += 4.2f)
             {
-                SpawnCluster(new Vector3(-7.6f, 0f, z), 3, 1.75f, 1.02f, 1, 1, 32, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
-                SpawnCluster(new Vector3(7.6f, 0f, z), 3, 1.75f, 1.02f, 1, 1, 32, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
+                SpawnCluster(new Vector3(-5.0f, 0f, z), 3, 1.45f, 1.02f, 1, 1, 30, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
+                SpawnCluster(new Vector3(5.0f, 0f, z), 3, 1.45f, 1.02f, 1, 1, 30, 3, 4, 0, t1Prefabs, t1Labels, t1Wood, true);
             }
 
-            // --- T2 Auto Garage (West, Lv.2): Dense wrecked car rows + wall-to-wall West junkyard (~270 parts) ---
+            // --- T2 Auto Garage (West, Lv.2): Wall-to-wall dense wrecked car & salvage sea (~650 parts) ---
             GameObject[] t2Prefabs = { carPrefab, tirePrefab, drumPrefab, genPrefab, cratePrefab };
             string[] t2Labels = { "报废轿车", "汽修轮胎堆", "机油废桶", "柴油发电机", "汽修零件箱" };
             bool[] t2Wood = { false, false, false, false, true };
-            FillScrapField(-120f, -40f, -26f, 44f, 0f, 9.2f, 8.5f, 3, 2.3f, 1.05f, 2, 2, 180, 4, 12, 1, t2Prefabs, t2Labels, t2Wood, true);
+            FillScrapField(-122f, -32f, -28f, 48f, 0f, 6.6f, 6.2f, 4, 2.1f, 1.04f, 2, 2, 175, 4, 12, 1, t2Prefabs, t2Labels, t2Wood, true);
 
-            // --- T3 Rust Steel Mill (East, Lv.3 outer + Lv.4 furnace floor & +4.5m upper deck: ~270 parts) ---
+            // --- T3 Rust Steel Mill (East, Lv.3 outer + Lv.4 furnace floor & +4.5m upper deck: ~620 parts) ---
             GameObject[] t3Lv3Prefabs = { girderPrefab, drumPrefab, genPrefab };
             string[] t3Lv3Labels = { "炼钢外围钢梁", "重型废料桶组", "废弃鼓风机" };
             bool[] t3Wood = { false, false, false };
-            FillScrapField(40f, 120f, -28f, -9f, 0f, 8.2f, 7.5f, 3, 2.1f, 1.10f, 3, 3, 520, 6, 42, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, true);
+            FillScrapField(32f, 122f, -28f, -8f, 0f, 6.2f, 5.8f, 4, 2.0f, 1.08f, 3, 3, 500, 6, 42, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, true);
 
             GameObject[] t3Lv4Prefabs = { girderPrefab, genPrefab, girderPrefab };
             string[] t3Lv4Labels = { "重型高炉钢构", "高炉配电模块", "轧钢支撑梁" };
-            FillScrapField(46f, 120f, 2f, 41f, 0f, 9.0f, 8.2f, 3, 2.2f, 1.16f, 3, 4, 980, 7, 65, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, false);
-            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, tightly packed across X in [65..101], Z in [12..28])
-            FillScrapField(66f, 100f, 13f, 27f, 4.5f, 7.0f, 6.8f, 3, 1.85f, 1.12f, 3, 4, 1050, 7, 65, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, true);
+            FillScrapField(44f, 122f, 0f, 42f, 0f, 6.6f, 6.2f, 4, 2.1f, 1.14f, 3, 4, 920, 7, 68, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, true);
+            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, wall-to-wall stacked steel trusses!)
+            FillScrapField(65f, 101f, 12f, 28f, 4.5f, 5.5f, 5.4f, 3, 1.75f, 1.10f, 3, 4, 980, 7, 68, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, true);
 
-            // --- T4 Heavy Shipyard (North-West, Lv.5 lower + Lv.6 +3.0m drydock: ~230 parts) ---
+            // --- T4 Heavy Shipyard (North-West, Lv.5 lower + Lv.6 +3.0m drydock: ~540 parts) ---
             GameObject[] t4Lv5Prefabs = { excavatorPrefab, girderPrefab, genPrefab };
             string[] t4Lv5Labels = { "报废重型挖掘机", "船坞重钢梁", "船用柴油机组" };
-            FillScrapField(-120f, -38f, 54f, 82f, 0f, 9.5f, 8.5f, 3, 2.4f, 1.18f, 4, 5, 2200, 9, 145, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, false);
+            FillScrapField(-122f, -34f, 52f, 84f, 0f, 7.0f, 6.4f, 4, 2.25f, 1.16f, 4, 5, 2100, 9, 155, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, true);
 
             GameObject[] t4Lv6Prefabs = { excavatorPrefab, girderPrefab, transformerPrefab };
             string[] t4Lv6Labels = { "干船坞龙门残骸", "船体装甲桁架", "港口变电箱" };
-            FillScrapField(-116f, -40f, 91f, 117f, 3.0f, 9.0f, 8.2f, 3, 2.3f, 1.24f, 4, 6, 3600, 10, 195, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, false);
+            FillScrapField(-118f, -38f, 90f, 118f, 3.0f, 6.8f, 6.4f, 4, 2.2f, 1.20f, 4, 6, 3500, 10, 210, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, true);
 
-            // --- T5 Sunken Energy Pit (North-East, Lv.6 rim/flanks + Lv.7 deep pit floor: ~260 parts) ---
+            // --- T5 Sunken Energy Pit (North-East, Lv.6 rim/flanks + Lv.7 deep pit floor: ~580 parts) ---
             GameObject[] t5Lv6Prefabs = { transformerPrefab, girderPrefab, genPrefab };
             string[] t5Lv6Labels = { "高压变电站节点", "深坑电缆桁架", "稳压电容柜" };
-            FillScrapField(36f, 120f, 49f, 50.5f, 0f, 7.5f, 5.0f, 3, 2.0f, 1.22f, 5, 6, 5800, 14, 290, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, false);
-            FillScrapField(36f, 122f, 62f, 88f, -8.0f, 8.8f, 8.2f, 3, 2.3f, 1.24f, 5, 6, 6200, 14, 290, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, false);
+            FillScrapField(34f, 122f, 49f, 50.5f, 0f, 6.0f, 4.5f, 3, 1.85f, 1.20f, 5, 6, 5600, 14, 300, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, true);
+            FillScrapField(35f, 123f, 60f, 89f, -8.0f, 6.6f, 6.2f, 4, 2.15f, 1.22f, 5, 6, 6000, 14, 300, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, true);
 
             GameObject[] t5Lv7Prefabs = { transformerPrefab, armorWingPrefab, transformerPrefab, girderPrefab };
             string[] t5Lv7Labels = { "深坑超高压能源阵", "深坑机甲装甲残骸", "高能反应堆电容", "超导支撑骨架" };
             bool[] t5Wood = { false, false, false, false };
-            FillScrapField(36f, 122f, 94f, 122f, -8.0f, 8.5f, 7.8f, 4, 2.5f, 1.28f, 5, 7, 10500, 18, 520, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, false);
+            FillScrapField(35f, 123f, 93f, 123f, -8.0f, 6.6f, 6.2f, 4, 2.25f, 1.25f, 5, 7, 10000, 18, 520, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, true);
 
             // --- T6 Center Titan Reactor Plaza (Y = +2.5m, center (0, 2.5, 14): 12 Parts in 4 Locked Groups + Quantum-Only Core!) ---
             Vector3 titanCenter = new Vector3(0f, 2.5f, 14f);

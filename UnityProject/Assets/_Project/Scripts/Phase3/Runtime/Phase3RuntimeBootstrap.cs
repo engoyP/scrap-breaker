@@ -275,6 +275,7 @@ namespace ScrapBreaker.Phase3
             {
                 var p = state.parts[i];
                 p.displayName = authoredTemplate[i].displayName;
+                partTransforms[i].position = U(p.position);
                 hitIndex.Add(partTransforms[i],i);
                 byId.Add(p.id,i);
                 Active(partTransforms[i].gameObject,p.hp > 0);
@@ -401,12 +402,13 @@ namespace ScrapBreaker.Phase3
             if (driving < 0 && Input.GetKeyDown(KeyCode.Q)) { clock.gadget = (clock.gadget+1)%4; Changed(); }
             TickTools(dt);
             TickStatus(dt);
+            TickFallingParts(dt);
             long beforeDelivery = Money.wallet;
             TickDrones(dt);
             CollectAndSell();
             // Drones and the player can settle together. Only actual proceeds get a dollar sign.
             long paid = Money.wallet - beforeDelivery;
-            if (paid > 0) FloatText(new Vector2(-550,-224),"+$" + paid.ToString("N0"),Gold);
+            if (paid > 0) FloatText(new Vector2(-796,-392),"+$" + paid.ToString("N0"),Gold);
             Perks.EvaluateMilestones(Money.soldRawCount > 0, (float)cleared/state.parts.Count);
             UpdateDraft();
             SyncViews();
@@ -971,6 +973,7 @@ namespace ScrapBreaker.Phase3
                 Active(partTransforms[byId[p.id]].gameObject,false);
                 broken++;
                 cleared++;
+                if (!p.isTitanPart && !p.isTitanCore) EnqueueUnsupportedAbove(U(p.position));
                 if (p.isTitanPart && !p.isTitanCore) { armorLeft--; Sound(sfxTitanPartDown); }
                 if (p.isTitanCore)
                 {
@@ -1297,21 +1300,120 @@ namespace ScrapBreaker.Phase3
             if (play && !sawAudio.isPlaying) sawAudio.Play();
             else if (!play && sawAudio.isPlaying) sawAudio.Stop();
         }
+        struct FallSlot
+        {
+            public int partIdx;
+            public float targetY;
+            public float velocity;
+        }
+        readonly FallSlot[] fallingParts = new FallSlot[64];
+        int fallingCount;
+
+        void EnqueueUnsupportedAbove(Vector3 brokenPos)
+        {
+            Physics.SyncTransforms();
+            for (int i = 0; i < state.parts.Count; i++)
+            {
+                var p = state.parts[i];
+                if (p.hp <= 0 || p.isTitanPart || p.isTitanCore) continue;
+                float dx = p.position.x - brokenPos.x;
+                float dz = p.position.z - brokenPos.z;
+                if (dx * dx + dz * dz > 2.4f * 2.4f || p.position.y <= brokenPos.y + 0.25f) continue;
+
+                float supportY = FindSupportY(i, U(p.position));
+                if (p.position.y - supportY <= 0.08f) continue;
+
+                // Update existing slot or append new falling slot (zero GC)
+                int slot = -1;
+                for (int k = 0; k < fallingCount; k++)
+                    if (fallingParts[k].partIdx == i) { slot = k; break; }
+                if (slot >= 0)
+                {
+                    fallingParts[slot].targetY = Mathf.Min(fallingParts[slot].targetY, supportY);
+                }
+                else if (fallingCount < fallingParts.Length)
+                {
+                    fallingParts[fallingCount++] = new FallSlot { partIdx = i, targetY = supportY, velocity = 0f };
+                }
+            }
+        }
+
+        float FindSupportY(int selfIdx, Vector3 pos)
+        {
+            Transform selfTr = partTransforms[selfIdx];
+            int count = Physics.RaycastNonAlloc(pos + Vector3.up * 0.35f, Vector3.down, surfaceHits, 25f,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            float highest = -9f;
+            for (int i = 0; i < count; i++)
+            {
+                var h = surfaceHits[i];
+                if (h.normal.y < 0.65f) continue;
+                Transform t = h.collider.transform;
+                if (t.IsChildOf(selfTr) || t.IsChildOf(player.transform) ||
+                    t.IsChildOf(vehicleTransforms[0]) || t.IsChildOf(vehicleTransforms[1]) || t.IsChildOf(vehicleTransforms[2])) continue;
+                if (h.point.y <= pos.y + 0.05f && h.point.y > highest) highest = h.point.y;
+            }
+            return highest > -8.9f ? highest : pos.y;
+        }
+
+        void TickFallingParts(float dt)
+        {
+            if (fallingCount == 0) return;
+            for (int k = fallingCount - 1; k >= 0; k--)
+            {
+                ref FallSlot f = ref fallingParts[k];
+                var p = state.parts[f.partIdx];
+                if (p.hp <= 0)
+                {
+                    fallingParts[k] = fallingParts[--fallingCount];
+                    continue;
+                }
+                f.velocity = Mathf.Min(22f, f.velocity + 20f * dt);
+                float nextY = p.position.y - f.velocity * dt;
+                bool landed = nextY <= f.targetY;
+                if (landed) nextY = f.targetY;
+                p.position.y = nextY;
+                Vector3 wp = U(p.position);
+                partTransforms[f.partIdx].position = wp;
+                if (landed)
+                {
+                    Sparks(wp);
+                    Sound(p.isWood ? sfxHitWood : sfxHitMetal, .55f);
+                    Changed();
+                    fallingParts[k] = fallingParts[--fallingCount];
+                }
+            }
+        }
+
+        AudioClip[] playlist;
+        int playlistIndex;
+
         void UpdateMusic(float dt)
         {
-            AudioClip wanted = zone == WorldZone.Hub ? bgmHub : zone == WorldZone.T6_TitanPlaza ? bgmTitan :
-                zone == WorldZone.T5_EnergyPit ? bgmDeepPit : zone >= WorldZone.T3_SteelMill ? bgmRuinsIntense : bgmRuinsBase;
-            if (!incoming || incoming.clip != wanted)
+            if (playlist == null)
             {
-                incoming = bgmSourceA.clip == wanted ? bgmSourceA : bgmSourceB.clip == wanted ? bgmSourceB :
-                    bgmSourceA.volume <= bgmSourceB.volume ? bgmSourceA : bgmSourceB;
-                if (incoming.clip != wanted) { incoming.clip = wanted; incoming.volume = 0; }
-                if (!incoming.isPlaying) incoming.Play();
+                playlist = new[] { bgmRuinsBase, bgmRuinsIntense, bgmHub, bgmDeepPit, bgmTitan };
+                bgmSourceA.loop = false;
+                bgmSourceB.loop = false;
+                playlistIndex = 0;
+            }
+            // Continuous non-zone playlist: smoothly crossfades to next track near clip end (never cuts on zone borders!)
+            bool needNext = !incoming || !incoming.clip || !incoming.isPlaying ||
+                (incoming.clip.length > 4f && incoming.time >= incoming.clip.length - 2.5f);
+            if (needNext)
+            {
+                AudioClip nextClip = playlist[playlistIndex % playlist.Length];
+                playlistIndex = (playlistIndex + 1) % playlist.Length;
+                var target = incoming == bgmSourceA ? bgmSourceB : bgmSourceA;
+                target.clip = nextClip;
+                target.volume = 0f;
+                target.Play();
+                incoming = target;
             }
             var outgoing = incoming == bgmSourceA ? bgmSourceB : bgmSourceA;
-            incoming.volume = Mathf.MoveTowards(incoming.volume,.62f,dt*.45f);
-            outgoing.volume = Mathf.MoveTowards(outgoing.volume,0,dt*.45f);
-            if (outgoing.volume <= 0 && outgoing.isPlaying) outgoing.Stop();
+            incoming.volume = Mathf.MoveTowards(incoming.volume, .52f, dt * .28f);
+            outgoing.volume = Mathf.MoveTowards(outgoing.volume, 0f, dt * .28f);
+            if (outgoing.volume <= 0f && outgoing.isPlaying) outgoing.Stop();
         }
         void Sparks(Vector3 point)
         {
@@ -1485,6 +1587,19 @@ namespace ScrapBreaker.Phase3
                     PlayerPrefs.SetInt(ImpactPreference,impactEnabled ? 1 : 0);
                     PlayerPrefs.Save();
                     Sound(sfxUiClick);
+                    return;
+                }
+                bool overQuit = Hover(quitButton);
+                quitButton.color = overQuit ? Gold : Mint;
+                if (overQuit && click)
+                {
+                    Sound(sfxUiClick);
+                    Flush(true);
+#if UNITY_EDITOR
+                    UnityEditor.EditorApplication.isPlaying = false;
+#else
+                    Application.Quit();
+#endif
                 }
                 return;
             }
@@ -1600,7 +1715,7 @@ namespace ScrapBreaker.Phase3
         }
 
         // Retained HUD. No IMGUI layout, scene searches or string formatting on idle frames.
-        static readonly Color Ink = new Color(.025f,.06f,.10f,.94f), Steel = new Color(.075f,.15f,.21f,.96f),
+        static readonly Color Ink = new Color(.025f,.055f,.09f,.76f), Steel = new Color(.075f,.14f,.20f,.92f),
             Ice = new Color(.85f,.96f,1), Cyan = new Color(.13f,.91f,1), Gold = new Color(1,.73f,.22f),
             Dim = new Color(.46f,.63f,.72f), Mint = new Color(.23f,1,.68f);
         static readonly string[] Directions = {"↑","↗","→","↘","↓","↙","←","↖"};
@@ -1622,7 +1737,7 @@ namespace ScrapBreaker.Phase3
         const string ImpactPreference = "ScrapBreaker.Phase3.Impact";
         bool impactEnabled;
         string ImpactLabel => impactEnabled ? "震动与顿帧：开" : "震动与顿帧：关";
-        Text impactToggle;
+        Text impactToggle, quitButton;
 
         // Overlay coordinates are in HUD units, independent of the display's aspect ratio.
         // Keep animation state outside the snapshot and leave the run's RNG untouched.
@@ -1708,7 +1823,7 @@ namespace ScrapBreaker.Phase3
             // Coalesce dense pickup streams, including the final partial batch after leaving a vein.
             if (pendingPickup > 0 && now >= nextPickupText)
             {
-                FloatText(new Vector2(-420,-224),Pieces(pendingPickup),Mint);
+                FloatText(new Vector2(-720,-392),Pieces(pendingPickup),Mint);
                 pendingPickup = 0;
                 nextPickupText = now+.18f;
             }
@@ -1781,48 +1896,48 @@ namespace ScrapBreaker.Phase3
             canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
             var scale = canvas.GetComponent<CanvasScaler>();
             scale.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scale.referenceResolution = new Vector2(1440,840);
+            scale.referenceResolution = new Vector2(1920,1080);
             scale.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
             var root = canvas.transform;
-            hud = Element(root,"Telemetry",0,0,1440,840).gameObject;
+            hud = Element(root,"Telemetry",0,0,1920,1080).gameObject;
             var ui = hud.transform;
             for (int i = 0; i < distances.Length; i++) distances[i] = i+" m";
             for (int i = 0; i < seconds.Length; i++) seconds[i] = i == 0 ? "就绪" : i+" s";
             for (int i = 1; i <= 8; i++) locks[i] = "需要 Lv."+i+"   "+Phase3Catalog.Tools[i-1].name;
-            var top = Box(ui,0,370,1380,66,Ink).transform;
-            Box(top,-686,0,5,66,Cyan);
-            location = Caption(top,-510,0,328,22,Cyan);
-            progress = Caption(top,-190,6,275,19,Ice);
-            clearBar = Gauge(top,-190,-16,248,Mint);
-            Caption(top,40,0,120,17,Dim,"主信标");
-            arrow = Caption(top,116,0,44,26,Mint);
-            meters = Caption(top,189,0,96,21,Ice);
-            boss = Caption(top,464,0,417,19,Gold);
-            var left = Box(ui,-500,-332,380,138,Ink).transform;
-            Box(left,-187,0,5,138,Mint);
-            wallet = Caption(left,-50,44,245,26,Mint);
-            drones = Caption(left,110,44,142,16,Dim);
-            bag = Caption(left,0,6,355,18,Ice);
-            bagBar = Gauge(left,0,-13,330,Cyan);
-            cargo = Caption(left,0,-40,360,16,Gold);
-            var rail = Box(ui,405,-332,570,138,Ink).transform;
+            var top = Box(ui,0,506,1040,42,Ink).transform;
+            Box(top,-518,0,3,42,Cyan);
+            location = Caption(top,-386,0,248,16,Cyan);
+            progress = Caption(top,-144,5,214,14,Ice);
+            clearBar = Gauge(top,-144,-11,188,Mint);
+            Caption(top,22,0,82,13,Dim,"主信标");
+            arrow = Caption(top,74,0,30,19,Mint);
+            meters = Caption(top,126,0,72,15,Ice);
+            boss = Caption(top,352,0,320,15,Gold);
+            var left = Box(ui,-796,-476,276,92,Ink).transform;
+            Box(left,-136,0,3,92,Mint);
+            wallet = Caption(left,-40,29,184,21,Mint);
+            drones = Caption(left,82,29,104,13,Dim);
+            bag = Caption(left,0,3,258,14,Ice);
+            bagBar = Gauge(left,0,-10,244,Cyan);
+            cargo = Caption(left,0,-29,262,13,Gold);
+            var rail = Box(ui,710,-476,448,92,Ink).transform;
             for (int i = 0; i < 8; i++)
-                slots[i] = Caption(rail,(i-3.5f)*69,44,69,15,Dim,(i+1)+" "+SlotNames[i]);
-            title = Caption(rail,-30,8,449,18,Ice);
-            cooldown = Caption(rail,223,8,87,18,Gold);
-            heatBar = Gauge(rail,0,-13,528,Cyan);
-            gadget = Caption(rail,0,-40,554,16,Mint);
-            hint = Caption(ui,0,-220,1050,18,Ice);
-            dot = Box(ui,0,0,5,5,Cyan);
+                slots[i] = Caption(rail,(i-3.5f)*54,29,54,12,Dim,(i+1)+" "+SlotNames[i]);
+            title = Caption(rail,-26,4,356,14,Ice);
+            cooldown = Caption(rail,174,4,72,14,Gold);
+            heatBar = Gauge(rail,0,-10,416,Cyan);
+            gadget = Caption(rail,0,-29,432,13,Mint);
+            hint = Caption(ui,0,-396,860,15,Ice);
+            dot = Box(ui,0,0,4,4,Cyan);
             for (int i = -1; i <= 1; i += 2)
             {
-                Box(ui,14*i,0,9,2,Ice);
-                Box(ui,0,14*i,2,9,Ice);
+                Box(ui,12*i,0,7,2,Ice);
+                Box(ui,0,12*i,2,7,Ice);
             }
-            targetBox = Box(ui,0,-84,376,78,Ink).gameObject;
-            label = Caption(targetBox.transform,0,20,366,18,Ice);
-            targetBar = Gauge(targetBox.transform,0,0,326,Cyan);
-            requirement = Caption(targetBox.transform,0,-20,366,16,Gold);
+            targetBox = Box(ui,0,-68,284,56,Ink).gameObject;
+            label = Caption(targetBox.transform,0,15,274,15,Ice);
+            targetBar = Gauge(targetBox.transform,0,0,244,Cyan);
+            requirement = Caption(targetBox.transform,0,-15,274,13,Gold);
             for (int i = 0; i < markers.Length; i++)
             {
                 markers[i] = Caption(ui,0,0,132,18,Gold,"◇   稀土");
@@ -1851,12 +1966,14 @@ namespace ScrapBreaker.Phase3
             }
             Caption(draftPanel.transform,0,-177,730,17,Dim,"按 1 / 2 / 3 或点击选择    ·    本次改装在本局生效");
             impactEnabled = PlayerPrefs.GetInt(ImpactPreference,1) != 0;
-            pausePanel = Box(root,0,0,760,316,Ink).gameObject;
-            Caption(pausePanel.transform,0,104,735,27,Cyan,"作业暂停");
-            Caption(pausePanel.transform,0,43,735,19,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
-            var toggle = Box(pausePanel.transform,0,-25,320,52,Steel);
-            impactToggle = Caption(toggle.transform,0,0,320,21,Ice,ImpactLabel,52);
-            Caption(pausePanel.transform,0,-100,735,20,Mint,"F5 保存进度     /     ESC 恢复作业");
+            pausePanel = Box(root,0,0,760,384,Ink).gameObject;
+            Caption(pausePanel.transform,0,136,735,27,Cyan,"作业暂停");
+            Caption(pausePanel.transform,0,76,735,19,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
+            var toggle = Box(pausePanel.transform,0,10,340,52,Steel);
+            impactToggle = Caption(toggle.transform,0,0,340,21,Ice,ImpactLabel,52);
+            var quitBox = Box(pausePanel.transform,0,-58,340,52,Steel);
+            quitButton = Caption(quitBox.transform,0,0,340,21,Mint,"保存并退出游戏",52);
+            Caption(pausePanel.transform,0,-134,735,20,Dim,"F5 保存进度     /     ESC 恢复作业");
             feedback = Caption(root,0,294,1150,21,Gold);
             saveWarning = Caption(root,0,321,1000,17,Gold,"只读试玩 · 原存档和备份已保留");
             saveWarning.gameObject.SetActive(readOnly);

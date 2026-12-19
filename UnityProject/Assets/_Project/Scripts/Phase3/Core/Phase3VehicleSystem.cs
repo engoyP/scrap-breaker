@@ -38,9 +38,9 @@ namespace ScrapBreaker.Phase3
             {
                 kind = VehicleKind.DumpTrike, vehicleId = 1,
                 name = "工业三轮斗车", modelName = "Vehicle_DumpTrike",
-                price = 1200,
+                price = 3200,
                 cargoCapacities = new[] { 80, 160, 280 },
-                cargoUpgradePrices = new long[] { 0, 1800, 6500 },
+                cargoUpgradePrices = new long[] { 0, 4500, 16000 },
                 moveSpeed = 12.5f, boostMultiplier = 1.45f, turnSpeed = 95f,
                 ramHardnessLevel = 1, maxDrillLevel = 0, vacuumRadius = 0f,
                 supportsCompression = false, isHover = false
@@ -49,9 +49,9 @@ namespace ScrapBreaker.Phase3
             {
                 kind = VehicleKind.CrawlerMech, vehicleId = 2,
                 name = "履带重型工程机甲", modelName = "Vehicle_CrawlerMech",
-                price = 18000,
+                price = 45000,
                 cargoCapacities = new[] { 240, 450, 750 },
-                cargoUpgradePrices = new long[] { 0, 12000, 42000 },
+                cargoUpgradePrices = new long[] { 0, 28000, 95000 },
                 moveSpeed = 8.8f, boostMultiplier = 1.35f, turnSpeed = 72f,
                 ramHardnessLevel = 2, maxDrillLevel = 6, vacuumRadius = 8.5f,
                 supportsCompression = true, isHover = false
@@ -60,9 +60,9 @@ namespace ScrapBreaker.Phase3
             {
                 kind = VehicleKind.HoverSkiff, vehicleId = 3,
                 name = "磁悬浮回收快艇", modelName = "Vehicle_HoverSkiff",
-                price = 140000,
+                price = 320000,
                 cargoCapacities = new[] { 400, 800, 1500 },
-                cargoUpgradePrices = new long[] { 0, 45000, 140000 },
+                cargoUpgradePrices = new long[] { 0, 105000, 320000 },
                 moveSpeed = 22.0f, boostMultiplier = 1.55f, turnSpeed = 110f,
                 ramHardnessLevel = 0, maxDrillLevel = 0, vacuumRadius = 14.0f,
                 supportsCompression = false, isHover = true
