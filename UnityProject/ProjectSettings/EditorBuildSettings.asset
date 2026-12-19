@@ -6,9 +6,6 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/_Project/Scenes/Phase2_Proto.unity
-    guid: fd6f2b8b605648b489dcd5900e013020
-  - enabled: 1
     path: Assets/_Project/Scenes/Phase3_World.unity
     guid: be988859867ea544f8fd724e01c4544e
   m_configObjects: {}

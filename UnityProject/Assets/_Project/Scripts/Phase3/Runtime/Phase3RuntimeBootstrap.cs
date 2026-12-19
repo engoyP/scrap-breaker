@@ -67,10 +67,16 @@ namespace ScrapBreaker.Phase3
         BoxCollider unloadDeck;
         Phase2AtomicSaveStorage disk;
         bool ready, readOnly, dirty, urgent, manual, shop, paused, draft, suppressFire;
+        bool titleOpen = true, hasExistingSave, confirmNew;
+        Vector3 playCameraPosition;
+        Quaternion playCameraRotation;
+        float playFov, guideUntil;
         float due, retry, now, bannerEnd, nextSound, scanEnd, nextHum, nextPip;
         int driving = -1, nearest = -1, activeMask = -1, cleared, armorLeft;
         Vector3 spawn;
         readonly Vec3[] garages = new Vec3[3];
+        readonly float[] garageHeadings = new float[3];
+        int initialSeed;
         readonly Dictionary<Transform,int> hitIndex = new Dictionary<Transform,int>();
         readonly Dictionary<int,int> byId = new Dictionary<int,int>();
         readonly Vector3[] mounts = {new Vector3(0,1.7f,.35f),new Vector3(0,3.18f,1.1f),new Vector3(0,1.78f,.35f)};
@@ -120,8 +126,10 @@ namespace ScrapBreaker.Phase3
         // No scene mutation. Editor validation and a real new game follow the same path.
         public Phase3SaveSnapshot CreateFreshSnapshot()
         {
-            var fresh = new Phase3SaveSnapshot { playerPos = V(player.Position) };
-            if (state != null) fresh.runSeed = state.runSeed;
+            // A second run can start while the camera is mounted on a vehicle far from the hub.
+            var fresh = new Phase3SaveSnapshot { playerPos = V(ready ? spawn : player.Position) };
+            if (ready) fresh.runSeed = initialSeed;
+            else if (state != null) fresh.runSeed = state.runSeed;
             fresh.perks.seed = fresh.runSeed;
             int[] counts = new int[4];
             foreach (var source in authoredTemplate)
@@ -142,11 +150,11 @@ namespace ScrapBreaker.Phase3
             }
             for (int i = 0; i < 3; i++)
             {
-                var slot = V(vehicleTransforms[i].position);
+                var slot = ready ? garages[i] : V(vehicleTransforms[i].position);
                 var spec = VehicleCatalog.Specs[i];
                 fresh.vehicles.Add(new VehicleState {
                     vehicleId = spec.vehicleId, kind = spec.kind, position = slot, garageSlotPos = slot,
-                    yawDegrees = vehicleTransforms[i].eulerAngles.y, unloadLock = true,
+                    yawDegrees = ready ? garageHeadings[i] : vehicleTransforms[i].eulerAngles.y, unloadLock = true,
                     cargo = new BatchInventory(spec.cargoCapacities[0])
                 });
             }
@@ -213,19 +221,26 @@ namespace ScrapBreaker.Phase3
             urgent |= important;
         }
 
-        void Flush(bool feedback = false)
+        string SerializeWorld(Phase3SaveSnapshot snapshot, Timers timers)
         {
-            if (!ready || readOnly || (!dirty && !feedback)) return;
+            if (!ValidateSnapshot(snapshot) || !timers.Valid() || !timers.MatchesPerks(snapshot.perks))
+                throw new InvalidDataException("快照未通过守恒检查");
+            string world = JsonUtility.ToJson(snapshot);
+            return world.Substring(0,world.Length-1) + "," + JsonUtility.ToJson(timers).Substring(1);
+        }
+
+        bool Flush(bool feedback = false)
+        {
+            // Browsing the title alone must never create a save or rotate a usable backup.
+            if (!ready || titleOpen || readOnly || (!dirty && !feedback)) return true;
             try
             {
-                if (!ValidateSnapshot(state) || !clock.Valid() || !clock.MatchesPerks(state.perks))
-                    throw new InvalidDataException("快照未通过守恒检查");
-                string world = JsonUtility.ToJson(state);
-                string timers = JsonUtility.ToJson(clock);
-                disk.WriteAtomic(world.Substring(0,world.Length-1) + "," + timers.Substring(1));
+                disk.WriteAtomic(SerializeWorld(state,clock));
+                hasExistingSave = true;
                 dirty = urgent = false;
                 retry = 0;
                 if (feedback) Banner("世界进度已保存");
+                return true;
             }
             catch (Exception ex)
             {
@@ -233,6 +248,7 @@ namespace ScrapBreaker.Phase3
                 retry = Time.unscaledTime + 5;
                 Banner("保存失败，已保留上一份进度");
                 Debug.LogException(ex);
+                return false;
             }
         }
         void LateUpdate()
@@ -258,12 +274,19 @@ namespace ScrapBreaker.Phase3
                 return;
             }
             state = initial;
-            for (int i = 0; i < 3; i++) garages[i] = initial.vehicles[i].garageSlotPos;
+            initialSeed = initial.runSeed;
+            for (int i = 0; i < 3; i++)
+            {
+                garages[i] = initial.vehicles[i].garageSlotPos;
+                garageHeadings[i] = initial.vehicles[i].yawDegrees;
+            }
             bool archivedOldLayout = false;
             try
             {
                 disk = new Phase2AtomicSaveStorage(Application.persistentDataPath, SaveFile);
-                state = disk.LoadWithBackup(Read) ?? initial;
+                var loaded = disk.LoadWithBackup(Read);
+                hasExistingSave = loaded != null;
+                state = loaded ?? initial;
             }
             catch (Exception ex)
             {
@@ -279,6 +302,27 @@ namespace ScrapBreaker.Phase3
                     Debug.LogWarning("Phase 3 只读试玩，保留主档和备份。 " + ex.Message);
                 }
             }
+            for (int i = 0; i < authoredTemplate.Count; i++)
+            {
+                hitIndex.Add(partTransforms[i],i);
+                byId.Add(authoredTemplate[i].id,i);
+            }
+            for (int i = 0; i < toolViews.Length; i++)
+            {
+                toolViews[i] = Instantiate(toolModelPrefabs[i],head,false);
+                Active(toolViews[i],false);
+            }
+            InitEffects();
+            InitUI();
+            ready = true;
+            ApplyWorld();
+            OpenTitle();
+            if (archivedOldLayout) titleStatus.text = "地图已更新，旧存档已归档";
+        }
+
+        void ApplyWorld()
+        {
+            cleared = 0;
             state.titan.Bind(state.parts);
             armorLeft = state.titan.TotalRemainingArmorParts;
             for (int i = 0; i < state.parts.Count; i++)
@@ -286,8 +330,6 @@ namespace ScrapBreaker.Phase3
                 var p = state.parts[i];
                 p.displayName = authoredTemplate[i].displayName;
                 partTransforms[i].position = U(p.position);
-                hitIndex.Add(partTransforms[i],i);
-                byId.Add(p.id,i);
                 Active(partTransforms[i].gameObject,p.hp > 0);
                 if (p.hp <= 0) cleared++;
             }
@@ -315,23 +357,7 @@ namespace ScrapBreaker.Phase3
             state.playerPos = V(start);
             UpdateChunks(state.playerPos);
             allowHubSale = !AtHub;
-            for (int i = 0; i < 8; i++)
-            {
-                toolViews[i] = Instantiate(toolModelPrefabs[i],head,false);
-                Active(toolViews[i],false);
-            }
-            Equip(state.equippedToolIndex);
-            InitEffects();
-            InitUI();
-            ready = true;
             SyncViews();
-            UpdateDraft();
-            SetCursor();
-            RefreshHUD();
-            if (readOnly) Banner("存档不可用 · 只读试玩，原文件已保留");
-            else if (archivedOldLayout) { Banner("检测到新版地图 · 旧档已归档，已开启新存档"); Changed(true); }
-            else if (disk.RecoveredFromBackup) { Banner("已从备份恢复世界"); Changed(true); }
-            else Banner("左键拆解   ·   右键副功能   ·   V 扫描   ·   F 回收站");
         }
 
         // Only archives valid saves from an older map part count so map density updates never trap players in read-only mode.
@@ -362,6 +388,135 @@ namespace ScrapBreaker.Phase3
             }
         }
 
+        // Stage a complete new world before rotating the old run out of both live save slots.
+        static void InstallNewWorld(Phase2AtomicSaveStorage storage, string payload, bool existing)
+        {
+            if (!existing)
+            {
+                if (File.Exists(storage.SavePath) || File.Exists(storage.BackupPath))
+                    throw new IOException("存档已发生变化，请重新启动游戏");
+                storage.WriteAtomic(payload);
+                return;
+            }
+
+            // A missing or corrupt main file must never become the manual archive.
+            if (storage.RecoveredFromBackup)
+                storage.WriteAtomic(File.ReadAllText(storage.BackupPath));
+            string directory = Path.GetDirectoryName(storage.SavePath);
+            string name = "phase3_world_manual_" + DateTime.UtcNow.Ticks + ".json";
+            string archive = Path.Combine(directory,name);
+            var staged = new Phase2AtomicSaveStorage(directory,name + ".new");
+            if (!File.Exists(storage.SavePath) || File.Exists(archive) || File.Exists(archive + ".bak"))
+                throw new IOException("无法归档当前存档");
+            staged.WriteAtomic(payload);
+            bool movedBackup = false;
+            try
+            {
+                if (File.Exists(storage.BackupPath))
+                {
+                    File.Move(storage.BackupPath,archive + ".bak");
+                    movedBackup = true;
+                }
+                File.Replace(staged.SavePath,storage.SavePath,archive,true);
+            }
+            catch
+            {
+                if (movedBackup && !File.Exists(storage.BackupPath))
+                    File.Move(archive + ".bak",storage.BackupPath);
+                throw;
+            }
+            finally
+            {
+                if (File.Exists(staged.SavePath)) File.Delete(staged.SavePath);
+            }
+        }
+
+        void StartNewGame()
+        {
+            if (hasExistingSave && !confirmNew)
+            {
+                confirmNew = true;
+                newButton.text = "确认归档旧档并开始新局？";
+                return;
+            }
+            CancelConfirmation();
+            Phase3SaveSnapshot fresh;
+            var freshClock = new Timers();
+            try
+            {
+                fresh = CreateFreshSnapshot();
+                string payload = SerializeWorld(fresh,freshClock);
+                if (!readOnly) InstallNewWorld(disk,payload,hasExistingSave);
+            }
+            catch (Exception ex)
+            {
+                titleStatus.text = "新局创建失败，请检查存档目录后重试";
+                Debug.LogException(ex);
+                return;
+            }
+
+            state = fresh;
+            clock = freshClock;
+            hasExistingSave = !readOnly;
+            dirty = urgent = manual = weak = recalled = false;
+            driving = nearest = aim = -1;
+            hits.Clear();
+            results.Clear();
+            singleDrone.Clear();
+            speed = look = pitch = recoil = charge = elapsed = hover = nextRam = retry = 0;
+            nextSound = nextHum = nextPip = nextPickupText = nextWeakText = nextComboSound = 0;
+            fallingCount = scanCount = pickupCombo = pendingPickup = streak = popupCursor = 0;
+            scanEnd = pickupComboUntil = comboTime = comboGroup.alpha = 0;
+            for (int i = 0; i < popups.Length; i++) popups[i].life = popups[i].group.alpha = 0;
+            lastCompleted = lastTool = lastGadget = -1;
+            EnterGame(true);
+        }
+
+        void OpenTitle()
+        {
+            titleOpen = true;
+            shop = paused = draft = false;
+            speed = 0;
+            SetCursor();
+            Active(toolViews[state.equippedToolIndex],false);
+            for (int i = 0; i < beams.Length; i++) beams[i].enabled = false;
+            hitSparks.Clear();
+            playCameraPosition = head.localPosition;
+            playCameraRotation = head.localRotation;
+            playFov = eye.fieldOfView;
+            head.SetPositionAndRotation(new Vector3(-12,13,-73),Quaternion.Euler(11,34,0));
+            eye.fieldOfView = 58;
+            UpdateChunks(V(head.position + head.forward*35));
+            feedback.text = "";
+            titleStatus.text = readOnly ? "只读试玩 · 主档与备份均已保留，本次进度不会保存" :
+                disk.RecoveredFromBackup ? "已从备份恢复进度" : "";
+            Active(continueButton.transform.parent.gameObject,hasExistingSave);
+            if (hasExistingSave)
+            {
+                var culture = System.Globalization.CultureInfo.InvariantCulture;
+                continueButton.text = "继续存档  ·  $" + Money.wallet.ToString("N0",culture) + "  ·  " +
+                    (100f*cleared/state.parts.Count).ToString("F1",culture) + "%";
+            }
+            titleButtons.anchoredPosition = new Vector2(0,hasExistingSave ? 0 : 35);
+            CancelConfirmation();
+            ShowControls(false);
+        }
+
+        void EnterGame(bool newRun = false)
+        {
+            titleOpen = false;
+            if (newRun) ApplyWorld();
+            else head.SetLocalPositionAndRotation(playCameraPosition,playCameraRotation);
+            eye.fieldOfView = playFov;
+            UpdateChunks(state.playerPos);
+            if (driving < 0) Equip(state.equippedToolIndex);
+            if (!readOnly && disk.RecoveredFromBackup) Changed(true);
+            guideUntil = Money.soldRawCount == 0 && cleared == 0 ? elapsed + 16 : 0;
+            UpdateDraft();
+            SetCursor();
+            RefreshHUD();
+        }
+
         bool UnderChunk(Transform tr)
         {
             for (int i = 0; i < chunkRoots.Length; i++) if (tr.IsChildOf(chunkRoots[i])) return true;
@@ -387,6 +542,12 @@ namespace ScrapBreaker.Phase3
             if (!ready) return;
             now = Time.unscaledTime;
             TickHitStop();
+            if (titleOpen)
+            {
+                UpdateMusic(Time.unscaledDeltaTime);
+                TitleInput();
+                return;
+            }
             float dt = Mathf.Min(.1f,Time.deltaTime);
             if (Input.GetKeyDown(KeyCode.F5))
             {
@@ -413,6 +574,7 @@ namespace ScrapBreaker.Phase3
             else if (dt > 0) Simulate(dt);
 
             UpdateMusic(Time.unscaledDeltaTime);
+            if (titleOpen) return;
             TickTrauma(Time.unscaledDeltaTime);
             if (!shop && !draft && !paused) TickFeedback(Time.unscaledDeltaTime);
             RefreshHUD();
@@ -1586,9 +1748,11 @@ namespace ScrapBreaker.Phase3
         // Input routing is mutually exclusive. Closing a panel never swings a tool.
         void SetCursor()
         {
-            bool open = shop || paused || draft;
+            bool open = titleOpen || shop || paused || draft;
             Cursor.lockState = open ? CursorLockMode.None : CursorLockMode.Locked;
             Cursor.visible = open;
+            Active(titlePanel,titleOpen);
+            Active(saveWarning.gameObject,readOnly && !titleOpen);
             Active(shopPanel,shop);
             Active(pausePanel,paused);
             Active(draftPanel,draft);
@@ -1612,35 +1776,84 @@ namespace ScrapBreaker.Phase3
             SetCursor();
             Changed(true);
         }
+        void CancelConfirmation()
+        {
+            confirmNew = false;
+            newButton.text = readOnly ? "开始新游戏（只读试玩）" : "开始新游戏";
+        }
+        void ShowControls(bool show)
+        {
+            Active(controlsPanel,show);
+            titleCard.anchoredPosition = new Vector2(show ? -338 : 0,0);
+            controlsButton.text = show ? "收起操作指南" : "操作指南";
+        }
+        bool Pressed(Text button, Color normal)
+        {
+            bool over = Hover(button);
+            button.color = over ? Gold : normal;
+            if (!over || !Input.GetMouseButtonDown(0)) return false;
+            Sound(sfxUiClick);
+            return true;
+        }
+        bool SettingsInput(Text volume, Text impact)
+        {
+            if (Pressed(volume,Ice))
+            {
+                volumeIndex = (volumeIndex+1)%Volumes.Length;
+                AudioListener.volume = Volumes[volumeIndex];
+                titleVolume.text = pauseVolume.text = VolumeLabels[volumeIndex];
+                PlayerPrefs.SetInt(VolumePreference,volumeIndex);
+            }
+            else if (Pressed(impact,Ice))
+            {
+                impactEnabled = !impactEnabled;
+                ResetImpact();
+                titleImpact.text = pauseImpact.text = ImpactLabel;
+                PlayerPrefs.SetInt(ImpactPreference,impactEnabled ? 1 : 0);
+            }
+            else return false;
+            PlayerPrefs.Save();
+            return true;
+        }
+        void TitleInput()
+        {
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                CancelConfirmation();
+                ShowControls(false);
+                return;
+            }
+            if (hasExistingSave && Pressed(continueButton,Mint)) EnterGame();
+            else if (Pressed(newButton,confirmNew ? Gold : hasExistingSave ? Ice : Mint)) StartNewGame();
+            else if (Pressed(controlsButton,Cyan))
+            {
+                CancelConfirmation();
+                ShowControls(!controlsPanel.activeSelf);
+            }
+            else if (SettingsInput(titleVolume,titleImpact)) CancelConfirmation();
+            else if (Pressed(titleQuit,Ice)) QuitGame();
+            else if (confirmNew && Input.GetMouseButtonDown(0)) CancelConfirmation();
+        }
+        void QuitGame()
+        {
+            if (!Flush(true)) return;
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
+        }
         void MenuInput()
         {
             bool click = Input.GetMouseButtonDown(0);
             if (paused)
             {
-                bool over = Hover(impactToggle);
-                impactToggle.color = over ? Gold : Ice;
-                if (over && click)
+                if (SettingsInput(pauseVolume,pauseImpact)) return;
+                if (Pressed(returnButton,Cyan))
                 {
-                    impactEnabled = !impactEnabled;
-                    ResetImpact();
-                    impactToggle.text = ImpactLabel;
-                    PlayerPrefs.SetInt(ImpactPreference,impactEnabled ? 1 : 0);
-                    PlayerPrefs.Save();
-                    Sound(sfxUiClick);
-                    return;
+                    if (Flush(true)) OpenTitle();
                 }
-                bool overQuit = Hover(quitButton);
-                quitButton.color = overQuit ? Gold : Mint;
-                if (overQuit && click)
-                {
-                    Sound(sfxUiClick);
-                    Flush(true);
-#if UNITY_EDITOR
-                    UnityEditor.EditorApplication.isPlaying = false;
-#else
-                    Application.Quit();
-#endif
-                }
+                else if (Pressed(quitButton,Mint)) QuitGame();
                 return;
             }
             if (draft)
@@ -1777,7 +1990,14 @@ namespace ScrapBreaker.Phase3
         const string ImpactPreference = "ScrapBreaker.Phase3.Impact";
         bool impactEnabled;
         string ImpactLabel => impactEnabled ? "震动与顿帧：开" : "震动与顿帧：关";
-        Text impactToggle, quitButton;
+        const string VolumePreference = "ScrapBreaker.Phase3.Volume";
+        static readonly float[] Volumes = {1f,.7f,.4f,0};
+        static readonly string[] VolumeLabels = {"主音量：100%","主音量：70%","主音量：40%","主音量：静音"};
+        int volumeIndex;
+        GameObject titlePanel, controlsPanel, firstSteps;
+        RectTransform titleCard, titleButtons;
+        Text continueButton, newButton, controlsButton, titleVolume, titleImpact, titleQuit, titleStatus;
+        Text pauseVolume, pauseImpact, returnButton, quitButton;
 
         // Overlay coordinates are in HUD units, independent of the display's aspect ratio.
         // Keep animation state outside the snapshot and leave the run's RNG untouched.
@@ -1928,6 +2148,61 @@ namespace ScrapBreaker.Phase3
             var scale = new Vector3(Mathf.Clamp01(ratio),1,1);
             if (bar.rectTransform.localScale != scale) bar.rectTransform.localScale = scale;
         }
+        Text MenuButton(Transform parent, float y, string caption, Color tint)
+        {
+            var row = Box(parent,0,y,520,56,Steel);
+            Box(row.transform,-258,0,4,56,tint);
+            return Caption(row.transform,0,0,520,22,tint,caption,56);
+        }
+        void InitMenus(Transform root)
+        {
+            impactEnabled = PlayerPrefs.GetInt(ImpactPreference,1) != 0;
+            volumeIndex = Mathf.Clamp(PlayerPrefs.GetInt(VolumePreference,0),0,Volumes.Length-1);
+            AudioListener.volume = Volumes[volumeIndex];
+            var panel = new Color(.02f,.047f,.078f,.98f);
+            titlePanel = Element(root,"Title",0,0,1920,1080).gameObject;
+            titleCard = Box(titlePanel.transform,0,0,688,688,panel).rectTransform;
+            Box(titleCard,0,342,688,4,Cyan);
+            Caption(titleCard,0,253,670,64,Ice,"SCRAP BREAKER",96).fontStyle = FontStyle.Bold;
+            Caption(titleCard,0,179,630,27,Cyan,"废墟拆解者  ·  v1.0",48);
+            Box(titleCard,0,134,520,2,Steel);
+            titleButtons = Element(titleCard,"Actions",0,0,520,560);
+            continueButton = MenuButton(titleButtons,86,"",Mint);
+            newButton = MenuButton(titleButtons,16,"开始新游戏",Mint);
+            controlsButton = MenuButton(titleButtons,-54,"操作指南",Cyan);
+            titleVolume = MenuButton(titleButtons,-124,VolumeLabels[volumeIndex],Ice);
+            titleImpact = MenuButton(titleButtons,-194,ImpactLabel,Ice);
+            titleQuit = MenuButton(titleButtons,-264,"退出游戏",Ice);
+            titleStatus = Caption(titleCard,0,-316,670,18,Gold);
+
+            controlsPanel = Box(titlePanel.transform,364,0,636,688,panel).gameObject;
+            var guide = controlsPanel.transform;
+            Box(guide,0,342,636,4,Mint);
+            Caption(guide,0,284,600,30,Mint,"操作指南",52);
+            string[] keys = {"WASD   /   Shift","Space","左键   /   右键","1–8   /   滚轮","Q   /   G","V","F",
+                "E   /   Shift + E","C   /   R","F5","Esc","Alt + Enter"};
+            string[] actions = {"移动或驾驶   /   加速","跳跃，驾驶时制动","拆解   /   工具技能","切换已解锁的工具",
+                "切换道具   /   使用道具","扫描 45 米内的稀土","步行到回收站打开商店","上下车   /   背包装车",
+                "机甲压缩   /   驾驶时召回载具","保存进度","暂停或恢复游戏","切换全屏或窗口"};
+            for (int i = 0; i < keys.Length; i++)
+            {
+                float y = 212-i*44;
+                Box(guide,0,y+22,550,1,Steel);
+                Caption(guide,-175,y,196,20,Cyan,keys[i]).alignment = TextAnchor.MiddleLeft;
+                Caption(guide,104,y,348,20,Ice,actions[i]).alignment = TextAnchor.MiddleLeft;
+            }
+
+            pausePanel = Box(root,0,0,728,500,panel).gameObject;
+            var pause = pausePanel.transform;
+            Box(pause,0,248,728,4,Cyan);
+            Caption(pause,0,192,700,29,Cyan,"作业暂停",48);
+            Caption(pause,0,138,704,18,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
+            pauseVolume = MenuButton(pause,75,VolumeLabels[volumeIndex],Ice);
+            pauseImpact = MenuButton(pause,6,ImpactLabel,Ice);
+            returnButton = MenuButton(pause,-63,"返回主菜单",Cyan);
+            quitButton = MenuButton(pause,-132,readOnly ? "退出只读试玩" : "保存并退出游戏",Mint);
+            Caption(pause,0,-203,700,19,Dim,readOnly ? "只读试玩    /    ESC 恢复作业" : "F5 保存进度    /    ESC 恢复作业");
+        }
         void InitUI()
         {
             font = Font.CreateDynamicFontFromOSFont(new[] {"Microsoft YaHei","SimHei","Noto Sans CJK SC","Arial"},20);
@@ -1941,6 +2216,10 @@ namespace ScrapBreaker.Phase3
             var root = canvas.transform;
             hud = Element(root,"Telemetry",0,0,1920,1080).gameObject;
             var ui = hud.transform;
+            firstSteps = Box(ui,0,423,1190,58,Ink).gameObject;
+            Box(firstSteps.transform,-593,0,4,58,Mint);
+            Caption(firstSteps.transform,0,0,1170,21,Ice,
+                "① 走近废料堆左键拆解  →  ② 满包回身后绿色回收站自动卖货  →  ③ 按 F 打开商店升级圆锯与载具",52);
             for (int i = 0; i < distances.Length; i++) distances[i] = i+" m";
             for (int i = 0; i < seconds.Length; i++) seconds[i] = i == 0 ? "就绪" : i+" s";
             for (int i = 1; i <= 8; i++) locks[i] = "需要 Lv."+i+"   "+Phase3Catalog.Tools[i-1].name;
@@ -2005,15 +2284,7 @@ namespace ScrapBreaker.Phase3
                 cards[i] = Caption(button.transform,0,0,680,22,Ice,"",68);
             }
             Caption(draftPanel.transform,0,-177,730,17,Dim,"按 1 / 2 / 3 或点击选择    ·    本次改装在本局生效");
-            impactEnabled = PlayerPrefs.GetInt(ImpactPreference,1) != 0;
-            pausePanel = Box(root,0,0,760,384,Ink).gameObject;
-            Caption(pausePanel.transform,0,136,735,27,Cyan,"作业暂停");
-            Caption(pausePanel.transform,0,76,735,19,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
-            var toggle = Box(pausePanel.transform,0,10,340,52,Steel);
-            impactToggle = Caption(toggle.transform,0,0,340,21,Ice,ImpactLabel,52);
-            var quitBox = Box(pausePanel.transform,0,-58,340,52,Steel);
-            quitButton = Caption(quitBox.transform,0,0,340,21,Mint,"保存并退出游戏",52);
-            Caption(pausePanel.transform,0,-134,735,20,Dim,"F5 保存进度     /     ESC 恢复作业");
+            InitMenus(root);
             feedback = Caption(root,0,294,1150,21,Gold);
             saveWarning = Caption(root,0,321,1000,17,Gold,"只读试玩 · 原存档和备份已保留");
             saveWarning.gameObject.SetActive(readOnly);
@@ -2064,7 +2335,8 @@ namespace ScrapBreaker.Phase3
         void RefreshHUD()
         {
             if (now >= bannerEnd && feedback.text.Length != 0) feedback.text = "";
-            if (draft || shop || paused) return;
+            if (titleOpen || draft || shop || paused) return;
+            Active(firstSteps,elapsed < guideUntil && Money.soldRawCount == 0);
             location.text = WorldChunkGrid.GetZoneLabel(zone);
             arrow.text = Bearing(hubTransform.position);
             meters.text = distances[Mathf.Min(384,Mathf.RoundToInt(Vec3.Distance(state.playerPos,Hub)))];

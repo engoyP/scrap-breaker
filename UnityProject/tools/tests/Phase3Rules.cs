@@ -591,7 +591,26 @@ static class Phase3Rules
         try
         {
             Check(storage.LoadWithBackup(load) == null, "no prior save");
+            Check(!File.Exists(storage.SavePath) && !File.Exists(storage.BackupPath) && !File.Exists(storage.TempPath),
+                  "checking Continue on first launch creates no save");
+            storage.WriteAtomic(Encode(fresh));
+            var firstRun = storage.LoadWithBackup(load);
+            Check(firstRun != null && firstRun.ComputeClearRatio() == 0 && firstRun.economy.soldRawCount == 0 &&
+                  firstRun.economy.wallet == 0 && firstRun.equippedToolIndex == 0 && firstRun.economy.highestToolLevel == 1,
+                  "new run is immediately resumable with first steps eligible");
+            Check(firstRun.groundPiles.Count == 0 && firstRun.activeC4s.Count == 0 && firstRun.drones.Count == 0 &&
+                  firstRun.perks.pendingCount == 0 && firstRun.perks.draftsCompleted == 0 && !firstRun.victory,
+                  "no pending charges, pickups, drone cargo or draft from another run");
+            foreach (var vehicle in firstRun.vehicles)
+                Check(!vehicle.owned && vehicle.cargo.TotalRawCount == 0 &&
+                      Vec3.SqrDistance(vehicle.position,vehicle.garageSlotPos) == 0, "new run garage " + vehicle.kind);
             storage.WriteAtomic(payload);
+            var preview = storage.LoadWithBackup(load);
+            Check(preview != null && !storage.RecoveredFromBackup && preview.economy.wallet == s.economy.wallet &&
+                  preview.ComputeClearRatio() == 1f/template.Count && preview.perks.pendingCount == 2,
+                  "Continue uses primary progress and retains queued choices");
+            Check(File.ReadAllText(storage.SavePath) == payload && File.ReadAllText(storage.BackupPath) == Encode(fresh),
+                  "reading title progress leaves both slots untouched");
             copy.economy.wallet++;
             storage.WriteAtomic(Encode(copy)); // Valid JSON with an invalid ledger.
             var restored = storage.LoadWithBackup(load);
@@ -600,6 +619,13 @@ static class Phase3Rules
             storage.WriteAtomic(Encode(restored));
             Check(!storage.RecoveredFromBackup && File.ReadAllText(storage.BackupPath) == payload &&
                   !File.Exists(storage.TempPath), "repair does not rotate corrupt primary into backup");
+            File.Delete(storage.SavePath);
+            var backupOnly = storage.LoadWithBackup(load);
+            Check(storage.RecoveredFromBackup && backupOnly != null && backupOnly.economy.wallet == s.economy.wallet &&
+                  !File.Exists(storage.SavePath), "Continue with only a backup does not eagerly create a primary");
+            storage.WriteAtomic(File.ReadAllText(storage.BackupPath));
+            Check(!storage.RecoveredFromBackup && File.ReadAllText(storage.SavePath) == payload &&
+                  File.ReadAllText(storage.BackupPath) == payload, "backup-only run promoted intact before archival");
             File.WriteAllText(storage.SavePath, "{");
             File.WriteAllText(storage.BackupPath, "[");
             bool refused = false;
