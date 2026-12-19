@@ -759,7 +759,7 @@ namespace ScrapBreaker.Phase3
         const float LeadRadius = CollisionRadius+4;
         bool prefetch, checkAhead;
         int visibleCount, shadowCount, budgetFrame = -1, budgetLeft;
-        float viewRadius, castRadius;
+        float castRadius;
 
         sealed class StreamQueue
         {
@@ -823,19 +823,16 @@ namespace ScrapBreaker.Phase3
             renderScratch.Clear();
         }
 
-        // The three rings use horizontal distance: a floor change cannot switch off
-        // support beneath a stack. The narrow phase for damage still uses 3D distance.
+        // Render EVERY alive scrap part across the entire 260m x 260m map simultaneously (zero distance/chunk hiding!).
+        // Performance stays smooth via ultra-light LOD2 (no shadows), near-only dynamic shadows, and near-only colliders.
         byte Desired(int i)
         {
             var p = state.parts[i];
             if (p.hp <= 0) return 0;
-            // Titan children stay armed: their parent chunk switches all 13 together.
             bool titan = p.isTitanCore || p.isTitanPart;
-            if (!titan && !WorldChunkGrid.IsChunkActive(activeMask,p.chunkIndex)) return 0;
+            byte bits = Visible;
             float dx = p.position.x-streamFocus.x, dz = p.position.z-streamFocus.z;
             float d = dx*dx + dz*dz;
-            if (!titan && d > viewRadius*viewRadius) return 0;
-            byte bits = Visible;
             if (titan || d <= CollisionRadius*CollisionRadius) bits |= Solid;
             else if (prefetch && d <= LeadRadius*LeadRadius)
             {
@@ -872,14 +869,16 @@ namespace ScrapBreaker.Phase3
 
         void QueueChanges(Vec3 old, int changedMask)
         {
-            // Test only cells cut by a swept ring, including sub-cell motion and
-            // diagonal travel. Chunk changes can also expose a strip beyond 65 m.
+            // Since all alive parts remain visually rendered across the entire 260m map,
+            // movement only needs to update near-field colliders (48m) and dynamic shadows (14-36m)!
             const int size = Phase3PartGrid.GridSize;
             const float step = Phase3PartGrid.CellSize;
             float halfX = step*.5f + Mathf.Abs(streamFocus.x-old.x)*.5f;
             float halfZ = step*.5f + Mathf.Abs(streamFocus.z-old.z)*.5f;
             float x0 = (streamFocus.x+old.x)*.5f + 130f-step*.5f;
             float z0 = (streamFocus.z+old.z)*.5f + 130f-step*.5f;
+            float maxRing = Mathf.Max(LeadRadius, castRadius);
+            float maxRingSq = maxRing * maxRing;
             for (int cell = 0; cell < grid.cellHead.Length; cell++)
             {
                 int first = grid.cellHead[cell];
@@ -887,11 +886,10 @@ namespace ScrapBreaker.Phase3
                 float x = Mathf.Abs(cell%size*step-x0), z = Mathf.Abs(cell/size*step-z0);
                 float nx = Mathf.Max(0,x-halfX), nz = Mathf.Max(0,z-halfZ);
                 float near = nx*nx+nz*nz;
-                if (near > viewRadius*viewRadius) continue;
+                if (near > maxRingSq) continue;
                 float far = (x+halfX)*(x+halfX)+(z+halfZ)*(z+halfZ);
                 if (!Crosses(near,far,castRadius) && !Crosses(near,far,CollisionRadius) &&
-                    !(checkAhead && near <= LeadRadius*LeadRadius && far >= CollisionRadius*CollisionRadius) &&
-                    !Crosses(near,far,viewRadius) && !(changedMask != 0 && far >= 64*64)) continue;
+                    !(checkAhead && near <= LeadRadius*LeadRadius && far >= CollisionRadius*CollisionRadius)) continue;
                 for (int i = first; i >= 0; i = grid.partNext[i])
                 {
                     byte target = Desired(i);
@@ -918,17 +916,14 @@ namespace ScrapBreaker.Phase3
         {
             int frameBudget = driving >= 0 ? 160 : StreamBudget;
             if (budgetFrame != Time.frameCount) { budgetFrame = Time.frameCount; budgetLeft = frameBudget; }
-            int mask = WorldChunkGrid.ComputeActiveChunkMask(focus);
-            int changed = activeMask < 0 ? 65535 : mask ^ activeMask;
+            // Keep all 16 chunk roots visually active so every single scrap pile & Titan part on the 260m map renders at once!
+            const int allChunksMask = 65535;
+            int changed = activeMask != allChunksMask ? allChunksMask : 0;
             if (changed != 0)
             {
                 for (int i = 0; i < 16; i++)
-                    if ((changed & (1 << i)) != 0)
-                    {
-                        Active(chunkRoots[i].gameObject,WorldChunkGrid.IsChunkActive(mask,i));
-                        budgetLeft--;
-                    }
-                activeMask = mask;
+                    Active(chunkRoots[i].gameObject, true);
+                activeMask = allChunksMask;
             }
             zone = WorldChunkGrid.GetZoneAt(focus);
             Vec3 old = streamFocus;
@@ -2307,12 +2302,11 @@ namespace ScrapBreaker.Phase3
         void ApplyQuality()
         {
             bool high = quality == 0, low = quality == 2;
-            // Full long-range visibility across the active 3x3 chunks so scrap piles are always clearly spotted from afar;
-            // GPU cost stays low via ultra-cheap LOD2 (no shadows) + near-only dynamic shadows + near-only colliders!
-            viewRadius = high ? 200 : low ? 115 : 165;
-            castRadius = high ? 36 : low ? 16 : 26;
+            // All alive scrap across the full 260m x 260m map always stays visible;
+            // quality tiers tune LOD sharpness, dynamic shadow radius, and MSAA/AA!
+            castRadius = high ? 32 : low ? 14 : 22;
             QualitySettings.lodBias = high ? 1.25f : low ? .72f : 1.0f;
-            QualitySettings.shadowDistance = high ? 72 : low ? 38 : 56;
+            QualitySettings.shadowDistance = high ? 68 : low ? 34 : 52;
             QualitySettings.antiAliasing = low ? 0 : 2;
             if (pipeline)
             {
