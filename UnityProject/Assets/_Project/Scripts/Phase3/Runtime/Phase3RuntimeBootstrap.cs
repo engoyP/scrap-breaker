@@ -75,8 +75,8 @@ namespace ScrapBreaker.Phase3
         readonly Dictionary<int,int> byId = new Dictionary<int,int>();
         readonly Vector3[] mounts = {new Vector3(0,1.7f,.35f),new Vector3(0,3.18f,1.1f),new Vector3(0,1.78f,.35f)};
         readonly GameObject[] toolViews = new GameObject[8];
-        readonly List<Phase3DamageCandidate> hits = new List<Phase3DamageCandidate>(256);
-        readonly List<Phase3DamageResult> results = new List<Phase3DamageResult>(256);
+        readonly List<Phase3DamageCandidate> hits = new List<Phase3DamageCandidate>(512);
+        readonly List<Phase3DamageResult> results = new List<Phase3DamageResult>(512);
         readonly RaycastHit[] surfaceHits = new RaycastHit[32];
         readonly Collider[] overlaps = new Collider[32];
         Camera eye;

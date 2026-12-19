@@ -218,41 +218,54 @@ namespace ScrapBreaker
                 });
             }
 
-            // Zone A: High-density T1 Clusters (18 parts) & T2 Car+Scrap Clusters (16 parts)
+            // Zone A: Ultra-dense T1 Scrap Field (64 parts, 4.5m cluster grid starting right in front of Hub!)
             GameObject[] p2T1 = { cratePrefab, tirePrefab, drumPrefab };
-            Vector3[] t1Centers = { new Vector3(-11f, 0f, 10f), new Vector3(-4f, 0f, 11f), new Vector3(4f, 0f, 11f), new Vector3(11f, 0f, 10f), new Vector3(-16f, 0f, 17f), new Vector3(16f, 0f, 17f) };
-            for (int c = 0; c < t1Centers.Length; c++)
+            int p2Pid = 100;
+            for (float z = 8f; z <= 18f; z += 5.0f)
             {
-                for (int k = 0; k < 3; k++)
+                for (float x = -22f; x <= 22f; x += 6.2f)
                 {
-                    float ang = k * 2.094f + c * 0.6f;
-                    Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 1.9f, 0f, Mathf.Sin(ang) * 1.9f);
-                    int idx = (c + k) % 3;
-                    SpawnPart(p2T1[idx], t1Centers[c] + off, c * 25f + k * 40f, 100 + c, 1, 55, 6, 10, 0, false, false, false, idx == 0);
+                    int pid = p2Pid++;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        float ang = k * 2.094f + pid * 0.6f;
+                        Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 1.65f, 0f, Mathf.Sin(ang) * 1.65f);
+                        int idx = (pid + k) % 3;
+                        SpawnPart(p2T1[idx], new Vector3(x, 0f, z) + off, pid * 25f + k * 40f, pid, 1, 35, 4, 8, 0, false, false, false, idx == 0);
+                    }
                 }
             }
-            for (int i = 0; i < 4; i++)
+            // Zone A2: Dense T2 Car + Scrap Field (60 parts)
+            for (float z = 23f; z <= 31f; z += 7.5f)
             {
-                Vector3 cPos = new Vector3(-12f + i * 8f, 0f, 23f);
-                SpawnPart(carPrefab, cPos, (i % 2 == 0 ? 8f : -8f), 200 + i, 2, 360, 14, 35, 1);
-                for (int s = 0; s < 3; s++)
+                for (float x = -24f; x <= 24f; x += 8.0f)
                 {
-                    float ang = s * 2.094f + i * 0.5f;
-                    Vector3 sub = cPos + new Vector3(Mathf.Cos(ang) * 2.6f, 0f, Mathf.Sin(ang) * 2.4f);
-                    int idx = (i + s) % 3;
-                    SpawnPart(p2T1[idx], sub, ang * Mathf.Rad2Deg, 200 + i, 2, 220, 8, 22, 1, false, false, false, idx == 0);
+                    int pid = p2Pid++;
+                    Vector3 cPos = new Vector3(x, 0f, z);
+                    SpawnPart(carPrefab, cPos, (pid % 2 == 0 ? 8f : -8f), pid, 2, 240, 8, 24, 1);
+                    for (int s = 0; s < 3; s++)
+                    {
+                        float ang = s * 2.094f + pid * 0.5f;
+                        Vector3 sub = cPos + new Vector3(Mathf.Cos(ang) * 2.4f, 0f, Mathf.Sin(ang) * 2.2f);
+                        int idx = (pid + s) % 3;
+                        SpawnPart(p2T1[idx], sub, ang * Mathf.Rad2Deg, pid, 2, 140, 5, 16, 1, false, false, false, idx == 0);
+                    }
                 }
             }
 
-            // Zone B: High-density T3 Heavy Steel Girder & Generator Clusters (18 parts)
-            Vector3[] t3Centers = { new Vector3(-18f, 0f, 38f), new Vector3(-8f, 0f, 40f), new Vector3(8f, 0f, 40f), new Vector3(18f, 0f, 38f), new Vector3(-14f, 0f, 49f), new Vector3(14f, 0f, 49f) };
-            for (int c = 0; c < t3Centers.Length; c++)
+            // Zone B: Ultra-dense T3 Heavy Steel Girder & Generator Field (60 parts)
+            for (float z = 38f; z <= 50f; z += 6.0f)
             {
-                for (int k = 0; k < 3; k++)
+                for (float x = -26f; x <= 26f; x += 8.5f)
                 {
-                    float ang = k * 2.094f + c * 0.8f;
-                    Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 2.4f, 0f, Mathf.Sin(ang) * 2.4f);
-                    SpawnPart(k == 1 ? genPrefab : girderPrefab, t3Centers[c] + off, k * 45f, 300 + c, 3, 1050, 16, 90, 1);
+                    if (Mathf.Abs(x) < 7f && z > 48f) continue; // Keep Proto Titan plaza clear
+                    int pid = p2Pid++;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        float ang = k * 2.094f + pid * 0.8f;
+                        Vector3 off = k == 0 ? Vector3.zero : new Vector3(Mathf.Cos(ang) * 2.1f, 0f, Mathf.Sin(ang) * 2.1f);
+                        SpawnPart(k == 1 ? genPrefab : girderPrefab, new Vector3(x, 0f, z) + off, k * 45f, pid, 3, 680, 10, 65, 1);
+                    }
                 }
             }
 
