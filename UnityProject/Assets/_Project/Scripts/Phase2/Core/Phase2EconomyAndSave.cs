@@ -20,8 +20,8 @@ namespace ScrapBreaker.Phase2
         public const int MaxDrones = 2;
         public const int MaxCarryPerConsumable = 2;
 
-        // Priced per GDD §6: ~15-30% of representative tier piece yield
-        public static readonly int[] GadgetPrices = { 250, 220, 240, 320 };
+        // Priced per GDD §6: affordable tactical consumables
+        public static readonly int[] GadgetPrices = { 90, 75, 85, 110 };
         public static readonly string[] GadgetLabels = { "定时 C4", "液氮脆化喷罐", "强酸腐蚀弹", "便携黑洞手雷" };
     }
 

@@ -137,9 +137,9 @@ Shader "ScrapBreaker/IndustrialPropPBR"
                 o.normalOS = IN.normalOS;
                 o.fogFactor = ComputeFogFactor(pos.positionCS.z);
 
-                // Smooth continuous spatial weathering seed (never flickers on falling crates; disabled on moving tools/vehicles via _InstanceTintVar = 0)
-                float4x4 objToWorld = GetObjectToWorldMatrix();
-                float2 anchor = float2(objToWorld._m03, objToWorld._m23) * 0.42 + float2(objToWorld._m13 * 0.37, -objToWorld._m13 * 0.29);
+                // Smooth continuous spatial weathering seed (identical across SRP Batcher MeshRenderer & UNITY_INSTANCING_ENABLED DrawMeshInstanced; disabled on moving tools/vehicles via _InstanceTintVar = 0)
+                float3 objOriginWS = TransformObjectToWorld(float3(0.0, 0.0, 0.0));
+                float2 anchor = float2(objOriginWS.x, objOriginWS.z) * 0.42 + float2(objOriginWS.y * 0.37, -objOriginWS.y * 0.29);
                 o.objSeed = _InstanceTintVar > 0.0001 ? (half)ValueNoiseScalar(anchor) : (half)0.5;
                 return o;
             }
@@ -205,18 +205,24 @@ Shader "ScrapBreaker/IndustrialPropPBR"
                 half smoothness = saturate(baseSmooth + smoothBreakup - grimeMask * 0.16 + topDew * (half)0.17);
                 half metallic = saturate(baseMetal * (1.0 - grimeMask * 0.28));
 
-                // Distance-faded analytic object-space micro-normal transformed cleanly to world space (zero shimmer past 24m!)
+                // Distance-faded analytic object-space micro-normal transformed cleanly to world space (zero shimmer past 26m; skips per-pixel inverse matrix multiply for far-field props!)
                 float detailFade = 1.0 - smoothstep(10.0, 26.0, viewDist);
-                float2 dH = (g1.yz * 0.65 + macro.yz * 0.35) * (_BumpStrength * detailFade);
-                float3 bumpOS = absNOS.y >= max(absNOS.x, absNOS.z) ? float3(dH.x, 0.0, dH.y) * (nOS.y >= 0.0 ? 1.0 : -1.0) :
-                                (absNOS.x >= absNOS.z ? float3(0.0, dH.y, dH.x) * (nOS.x >= 0.0 ? 1.0 : -1.0) :
-                                 float3(dH.x, dH.y, 0.0) * (nOS.z >= 0.0 ? 1.0 : -1.0));
-                float3 finalNormalWS = normalize(TransformObjectToWorldNormal(normalize(nOS - bumpOS)));
+                float3 finalNormalWS = nWS;
+                if (detailFade > 0.001)
+                {
+                    float2 dH = (g1.yz * 0.65 + macro.yz * 0.35) * (_BumpStrength * detailFade);
+                    float3 bumpOS = absNOS.y >= max(absNOS.x, absNOS.z) ? float3(dH.x, 0.0, dH.y) * (nOS.y >= 0.0 ? 1.0 : -1.0) :
+                                    (absNOS.x >= absNOS.z ? float3(0.0, dH.y, dH.x) * (nOS.x >= 0.0 ? 1.0 : -1.0) :
+                                     float3(dH.x, dH.y, 0.0) * (nOS.z >= 0.0 ? 1.0 : -1.0));
+                    finalNormalWS = normalize(TransformObjectToWorldNormal(normalize(nOS - bumpOS)));
+                }
 
-                // Crisp cold-moonlight Fresnel edge rim for dramatic multi-tier silhouette separation across the 260m yard
-                half fresnel = pow(1.0 - saturate(dot(finalNormalWS, viewDirWS)), 2.9);
-                half rimMask = fresnel * _RimStrength * (0.42 + baseMetal * 0.58) * (0.40 + saturate(finalNormalWS.y) * 0.60);
-                half3 rimEmission = _RimColor.rgb * rimMask * (1.0 - saturate(emLum));
+                // Crisp cold-moonlight Fresnel edge rim for dramatic multi-tier silhouette separation across the 390m yard
+                half ndotv = saturate((half)dot(finalNormalWS, viewDirWS));
+                half fresnel = pow(max((half)1.0 - ndotv, (half)0.0001), (half)2.85);
+                half distRim = (half)(1.0 + smoothstep(36.0, 180.0, viewDist) * 0.22);
+                half rimMask = fresnel * _RimStrength * distRim * ((half)0.42 + baseMetal * (half)0.58) * ((half)0.40 + saturate((half)finalNormalWS.y) * (half)0.60);
+                half3 rimEmission = _RimColor.rgb * rimMask * ((half)1.0 - saturate(emLum));
 
                 InputData inputData = (InputData)0;
                 inputData.positionWS = posWS;

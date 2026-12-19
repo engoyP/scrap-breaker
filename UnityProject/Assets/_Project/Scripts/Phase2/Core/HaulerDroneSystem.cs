@@ -12,22 +12,39 @@ namespace ScrapBreaker.Phase2
         public DronePhase phase;
         public int targetPileId; // Informational only; zero cross-frame reservation!
         public float returnRemainingSeconds;
+        public float sweepWaitSeconds;
         public Vec3 position;
         public BatchInventory cargo = new BatchInventory(8);
 
-        public bool Valid
+        public bool Valid { get { return IsValid(false); } }
+
+        public bool IsValid(bool phase3Mode)
         {
-            get
+            if (droneId <= 0 || targetPileId < 0 || !Vec3.IsFinite(position) || cargo == null || !cargo.Valid)
+                return false;
+            if (float.IsNaN(returnRemainingSeconds) || float.IsInfinity(returnRemainingSeconds) || returnRemainingSeconds < 0f)
+                return false;
+            if (float.IsNaN(sweepWaitSeconds) || float.IsInfinity(sweepWaitSeconds) || sweepWaitSeconds < 0f || sweepWaitSeconds > 5f)
+                return false;
+
+            if (phase3Mode)
             {
-                if (droneId <= 0 || targetPileId < 0 || !Vec3.IsFinite(position) ||
-                    cargo == null || cargo.capacitySlots != 8 || !cargo.Valid)
-                    return false;
-                if (float.IsNaN(returnRemainingSeconds) || float.IsInfinity(returnRemainingSeconds) || returnRemainingSeconds < 0f)
-                    return false;
-                if (phase == DronePhase.Returning && cargo.TotalRawCount <= 0) return false;
-                if (phase != DronePhase.Returning && cargo.TotalRawCount > 0) return false;
+                if (cargo.capacitySlots != 24) return false;
+                if (phase == DronePhase.Returning)
+                {
+                    if (cargo.TotalRawCount <= 0) return false;
+                }
+                else
+                {
+                    if (cargo.TotalRawCount > 24) return false;
+                }
                 return true;
             }
+
+            if (cargo.capacitySlots != 8) return false;
+            if (phase == DronePhase.Returning && cargo.TotalRawCount <= 0) return false;
+            if (phase != DronePhase.Returning && cargo.TotalRawCount > 0) return false;
+            return true;
         }
     }
 

@@ -90,7 +90,7 @@ Shader "ScrapBreaker/ColdNight"
             {
                 float3 d = normalize(IN.dirWS);
                 float y = d.y;
-                float up = saturate(y);
+                float up = max(saturate(y), 0.0001);
 
                 // Multi-band cold industrial night gradient
                 float3 sky = lerp(_HorizonColor.rgb, _MidSkyColor.rgb, pow(up, 0.40));
@@ -110,7 +110,7 @@ Shader "ScrapBreaker/ColdNight"
 
                 // Moon disc + dual-lobe Mie atmospheric scattering halo
                 float3 moonDir = normalize(_MoonDir.xyz);
-                float moonDot = saturate(dot(d, moonDir));
+                float moonDot = max(saturate(dot(d, moonDir)), 0.0001);
                 float moonHalo = pow(moonDot, 8.0) * 0.11 + pow(moonDot, 48.0) * 0.22 + pow(moonDot, 220.0) * 0.35;
                 float moonDisc = smoothstep(0.9987, 0.99945, moonDot) * 1.65;
                 sky += _MoonColor.rgb * (moonHalo + moonDisc) * smoothstep(-0.04, 0.08, y);
@@ -147,20 +147,33 @@ Shader "ScrapBreaker/ColdNight"
                     }
                 }
 
-                // Distant industrial skyline silhouette band (factory roofs, gantry frames & smokestacks along horizon)
+                // Distant industrial skyline silhouette band (factory roofs, gantry frames & smokestacks along 390m vista horizon)
                 if (y > -0.02 && y < 0.095)
                 {
                     float u = (az + 3.14159265) * 9.5;
                     float cell = floor(u);
                     float f = frac(u);
                     float hBlock = 0.014 + Hash11(cell * 1.37) * 0.032;
+                    float blockEdge = smoothstep(0.08, 0.115, f) * (1.0 - smoothstep(0.895, 0.93, f));
                     // Occasional tall smokestack / crane mast silhouette
                     float hasTower = step(0.76, Hash11(cell * 5.13 + 3.1));
-                    float towerMask = hasTower * step(0.42, f) * step(f, 0.56);
-                    float skylineH = max(hBlock * step(0.10, f) * step(f, 0.92), towerMask * (0.042 + Hash11(cell * 9.2) * 0.036));
+                    float towerEdge = smoothstep(0.41, 0.435, f) * (1.0 - smoothstep(0.545, 0.57, f));
+                    float towerMask = hasTower * towerEdge;
+                    float towerH = 0.042 + Hash11(cell * 9.2) * 0.036;
+                    float skylineH = max(hBlock * blockEdge, towerMask * towerH);
                     float sil = 1.0 - smoothstep(skylineH - 0.0025, skylineH + 0.0025, y);
                     float3 silColor = lerp(_ZenithColor.rgb * 0.55, _HorizonColor.rgb * 0.42, saturate(y * 10.0));
                     sky = lerp(sky, silColor, sil * 0.72);
+
+                    // Subtle distant tower aviation beacon pinpoint on tall stacks
+                    if (hasTower > 0.5 && y > towerH - 0.006 && y < towerH + 0.004)
+                    {
+                        float dx = (f - 0.49) * 18.0;
+                        float dy = (y - (towerH - 0.0015)) * 220.0;
+                        float beacon = exp(-(dx * dx + dy * dy) * 3.5);
+                        float pulse = 0.55 + 0.45 * sin(_Time.y * 2.1 + cell * 2.7);
+                        sky += _IndustrialGlow.rgb * (beacon * pulse * 0.85);
+                    }
                 }
 
                 return half4(sky, 1.0);

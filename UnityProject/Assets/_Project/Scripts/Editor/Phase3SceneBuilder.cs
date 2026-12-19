@@ -18,7 +18,8 @@ namespace ScrapBreaker
         const string Root = "Assets/_Project/";
         const string SharedGenerated = Root + "Generated/";
         const string Generated = Root + "Generated/Phase3/";
-        const string ScenePath = Root + "Scenes/Phase3_World.unity";
+        internal const string ScenePath = Root + "Scenes/Phase3_World.unity";
+        internal const int SceneByteLimit = 2_000_000;
 
         static Material litPaletteMat, litHeroMat;
         static Material matAsphalt, matRoad, matConcrete, matRustSteel, matDarkSteel, matPitRock, matHazardPaint;
@@ -27,11 +28,17 @@ namespace ScrapBreaker
         static Material matWeaponBeam, matWeaponRing, matWeaponGlowParticle;
         static Mesh sharedConeMesh;
 
-        [MenuItem("Scrap Breaker/Build Phase 3 World (260m)")]
+        [MenuItem("Scrap Breaker/Build Phase 3 World (390m)")]
         public static void BuildPhase3World()
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
-            if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            TryBuildPhase3World();
+        }
+
+        // The packaging pipeline must stop if the user cancels the save prompt.
+        internal static bool TryBuildPhase3World()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return false;
+            if (!Application.isBatchMode && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return false;
 
             Directory.CreateDirectory(SharedGenerated);
             Directory.CreateDirectory(Generated);
@@ -51,8 +58,8 @@ namespace ScrapBreaker
             BuildTerrainAndBoundaries(worldStatic);
             BuildRoadNetworkAndLamps(worldStatic);
 
-            // 3. 4x4 Chunk Roots (65m x 65m each covering [-130, 130]^2)
-            var chunksParent = new GameObject("World_Chunks_4x4").transform;
+            // 3. Empty logical chunk roots. Runtime views and far-field batches share the catalog.
+            var chunksParent = new GameObject("World_Chunks_6x6").transform;
             var chunkRoots = new Transform[WorldChunkGrid.TotalChunks];
             for (int cz = 0; cz < WorldChunkGrid.GridDim; cz++)
             {
@@ -65,7 +72,7 @@ namespace ScrapBreaker
                 }
             }
 
-            // 4. Import all 3D models onto SRP-batched & GPU-instanced IndustrialPropPBR materials + automatic LOD1 for high-poly scrap!
+            // 4. Generate shared prefabs. Only catalog props need baked hitboxes and all three LODs.
             var hubPrefab = LoadModel("Hub_RecyclingStation", litHeroMat, castShadows: true, generateLod1: false);
             var dronePrefab = LoadModel("Drone_Hauler", litHeroMat, castShadows: true, generateLod1: false);
             var c4Prefab = LoadModel("Gadget_C4", litHeroMat, castShadows: false, generateLod1: false);
@@ -80,17 +87,17 @@ namespace ScrapBreaker
             var vehiclePrefabs = new GameObject[3];
             for (int i = 0; i < 3; i++) vehiclePrefabs[i] = LoadModel(VehicleCatalog.Specs[i].modelName, litHeroMat, castShadows: true, generateLod1: false);
 
-            var cratePrefab = LoadModel("Scrap_WoodCrate", litPaletteMat, castShadows: true, generateLod1: true);
-            var tirePrefab = LoadModel("Scrap_TireStack", litPaletteMat, castShadows: true, generateLod1: true);
-            var drumPrefab = LoadModel("Scrap_OilDrum", litPaletteMat, castShadows: true, generateLod1: true);
-            var carPrefab = LoadModel("Scrap_CarWreck", litPaletteMat, castShadows: true, generateLod1: true);
-            var genPrefab = LoadModel("Scrap_Generator", litPaletteMat, castShadows: true, generateLod1: true);
-            var girderPrefab = LoadModel("Scrap_SteelGirder", litPaletteMat, castShadows: true, generateLod1: true);
-            var excavatorPrefab = LoadModel("Scrap_ExcavatorWreck", litPaletteMat, castShadows: true, generateLod1: true);
-            var transformerPrefab = LoadModel("Scrap_TransformerBank", litPaletteMat, castShadows: true, generateLod1: true);
-            var armorWingPrefab = LoadModel("Scrap_TitanArmorWing", litHeroMat, castShadows: true, generateLod1: false);
-            var titanPlatePrefab = LoadModel("Titan_OuterPlate", litHeroMat, castShadows: true, generateLod1: false);
-            var titanCorePrefab = LoadModel("Titan_Core", litHeroMat, castShadows: true, generateLod1: false);
+            // Indexed by ScrapPrefabKind. Titan slots are offset by ScrapPrefabCount.
+            var scrapPrefabs = new GameObject[Phase3WorldCatalog.ScrapPrefabCount];
+            for (int i = 0; i < scrapPrefabs.Length; i++)
+                scrapPrefabs[i] = LoadModel("Scrap_" + (ScrapPrefabKind)i, litPaletteMat, catalogProp: true);
+            var titanPrefabs = new[]
+            {
+                // Kind 8 also represents ordinary Lv.7 salvage in the legacy T5 prefix.
+                LoadModel("Scrap_TitanArmorWing", litPaletteMat, catalogProp: true),
+                LoadModel("Titan_OuterPlate", litHeroMat, catalogProp: true),
+                LoadModel("Titan_Core", litHeroMat, catalogProp: true)
+            };
 
             // 5. Build Central-South Hub Safe Station + Unload Platform + 3 Vehicle Garages
             Vector3 hubPos = new Vector3(0f, 0f, -98f);
@@ -137,7 +144,7 @@ namespace ScrapBreaker
             var cc = operatorObj.GetComponent<CharacterController>();
             cc.height = 1.8f; cc.radius = 0.31f; cc.center = Vector3.up * 0.9f;
             var cam = new GameObject("Helmet").AddComponent<Camera>();
-            cam.tag = "MainCamera"; cam.nearClipPlane = 0.035f; cam.farClipPlane = 460f; cam.fieldOfView = 70f;
+            cam.tag = "MainCamera"; cam.nearClipPlane = 0.035f; cam.farClipPlane = 720f; cam.fieldOfView = 70f;
             cam.gameObject.AddComponent<AudioListener>();
             cam.gameObject.AddComponent<MasterCeiling>();
             var camData = cam.GetUniversalAdditionalCameraData();
@@ -148,12 +155,15 @@ namespace ScrapBreaker
             operatorObj.view = cam;
             operatorObj.Place(new Vector3(0f, 0.05f, -86f), 0f); // Facing North straight toward T1 & glowing Titan Core!
 
-            // 8. Wire Phase3RuntimeBootstrap with full AudioMixer buses, 5 BGM tracks, 30+ SFX, sparks & 126 authored parts
+            // 8. Wire the runtime bootstrap without serializing per-part transforms or template data.
             var boot = new GameObject("Phase3_WorldBootstrap").AddComponent<Phase3RuntimeBootstrap>();
             boot.player = operatorObj;
             boot.hubTransform = hub.transform;
             boot.unloadPlatformTransform = unloadPlatform;
             boot.chunkRoots = chunkRoots;
+            boot.scrapPrefabs = scrapPrefabs;
+            boot.titanPrefabs = titanPrefabs;
+            boot.scrapMaterial = litPaletteMat;
             boot.vehicleTransforms = vehicleTransforms;
             boot.toolModelPrefabs = toolPrefabs;
             boot.droneModelPrefab = dronePrefab;
@@ -166,268 +176,13 @@ namespace ScrapBreaker
             boot.weaponRingMaterial = matWeaponRing;
             ConfigureAudio(boot);
 
-            // 9. Populate ~1,500 Ultra-Dense "Scrap Sea" Clustered Parts across T1..T6 (continuous 2-4m spacing, 0 ramp collisions, verified zero-perk Act closure!)
-            var partTransforms = new List<Transform>();
-            var template = new List<Phase3PartState>();
-            int nextId = 1;
-            int nextParentId = 1000;
-
-            bool IsClearForScrap(Vector3 p)
-            {
-                float x = p.x, z = p.z;
-                if (Mathf.Abs(x) > 125.5f || Mathf.Abs(z) > 125.5f) return false;
-                // Hub apron, garages, unload deck & spawn safe zone
-                if (x >= -30f && x <= 27f && z >= -116f && z <= -78f) return false;
-                // Central North-South exit highway narrow passable lane (dense scrap walls press right up to x = +-4.5m!)
-                if (x >= -2.8f && x <= 2.8f && z >= -78f && z <= -27f) return false;
-                // T6 Titan Plaza deck footprint
-                if (x >= -29f && x <= 29f && z >= -15f && z <= 43f) return false;
-                // All 8 driveable ramps with generous 3.8m lateral clearance (guarantees Phase3Validation 8-ramp pass)
-                if (x >= 52f && x <= 78f && z >= 52f && z <= 93f) return false;   // Pit_MainDriveRamp
-                if (x >= 42f && x <= 66f && z >= 12f && z <= 28f) return false;   // T3_RampWest
-                if (x >= 66f && x <= 82f && z >= -10f && z <= 12f) return false;  // T3_RampSouth
-                if (x >= -78f && x <= -58f && z >= 71f && z <= 91f) return false; // T4_DrydockRamp
-                if (x >= -10f && x <= 10f && z >= -31f && z <= -11f) return false;// T6_RampSouth
-                if (x >= -10f && x <= 10f && z >= 39f && z <= 59f) return false;  // T6_RampNorth
-                if (x >= -45f && x <= -25f && z >= 4f && z <= 24f) return false;  // T6_RampWest
-                if (x >= 25f && x <= 45f && z >= 4f && z <= 24f) return false;    // T6_RampEast
-                // T5 Pit retaining walls
-                if (x >= 26f && x <= 33f && z >= 53f) return false;
-                if (x >= 28f && z >= 52f && z <= 59f) return false;
-                // T3 Steel Mill smokestacks & columns
-                if ((x >= 109f && x <= 119f) && ((z >= 3f && z <= 13f) || (z >= 23f && z <= 33f))) return false;
-                if (x >= 47f && x <= 117f && (Mathf.Abs(z + 4f) < 2.2f || Mathf.Abs(z - 44f) < 2.2f)) return false;
-                // T4 Crane legs & T5 Pylons
-                if ((Mathf.Abs(x + 104f) < 3.4f || Mathf.Abs(x + 52f) < 3.4f) && (Mathf.Abs(z - 86f) < 3.4f || Mathf.Abs(z - 118f) < 3.4f)) return false;
-                if ((Mathf.Abs(x - 38f) < 3.6f || Mathf.Abs(x - 120f) < 3.6f) && (Mathf.Abs(z - 64f) < 3.6f || Mathf.Abs(z - 122f) < 3.6f)) return false;
-                return true;
-            }
-
-            int SpawnPart(
-                GameObject prefab, Vector3 pos, float yaw, float scale,
-                int parentObjId, int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
-                string label, int titanGroup = -1, bool locked = false, bool isTitanPart = false,
-                bool isTitanCore = false, bool isWood = false)
-            {
-                int myId = nextId++;
-                Vec3 vPos = new Vec3(pos.x, pos.y, pos.z);
-                int chunkIdx = WorldChunkGrid.GetChunkIndex(vPos);
-                var go = (GameObject)PrefabUtility.InstantiatePrefab(prefab);
-                go.name = "Part_" + myId + "_" + label;
-                go.transform.SetParent(chunkRoots[chunkIdx], true);
-                go.transform.SetPositionAndRotation(pos, Quaternion.Euler(0f, yaw, 0f));
-                go.transform.localScale = Vector3.one * scale;
-                FitLocalBoxCollider(go);
-                partTransforms.Add(go.transform);
-                template.Add(new Phase3PartState
-                {
-                    id = myId, parentObjectId = parentObjId, zoneId = zoneId,
-                    requiredToolLevel = reqLvl, maxHp = hp, hp = hp, pieces = pieces,
-                    unitPrice = unitPrice, pickupKind = kind, titanGroup = titanGroup,
-                    chunkIndex = chunkIdx, isLocked = locked, isTitanPart = isTitanPart,
-                    isTitanCore = isTitanCore, isWood = isWood, displayName = label,
-                    position = vPos
-                });
-                return myId;
-            }
-
-            // Deterministic tightly-packed multi-prop cluster spawner with 1-tier or 2-tier (3-high pyramid) vertical stacking!
-            void SpawnCluster(
-                Vector3 center, int count, float radius, float baseScale,
-                int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
-                GameObject[] prefabs, string[] labels, bool[] woodFlags, int stackTiers = 1)
-            {
-                if (!IsClearForScrap(center)) return;
-                int clusterParent = nextParentId++;
-                for (int k = 0; k < count; k++)
-                {
-                    Vector3 pos = center;
-                    if (k > 0)
-                    {
-                        float angle = clusterParent * 1.618f + (k - 1) * (Mathf.PI * 2f / Mathf.Max(1, count - 1));
-                        float r = radius * (0.74f + 0.26f * ((k + clusterParent) % 2));
-                        pos.x = Mathf.Clamp(center.x + Mathf.Cos(angle) * r, -125.5f, 125.5f);
-                        pos.z = Mathf.Clamp(center.z + Mathf.Sin(angle) * r, -125.5f, 125.5f);
-                        if (!IsClearForScrap(pos)) continue;
-                    }
-                    int pIdx = (clusterParent + k) % prefabs.Length;
-                    float yaw = (clusterParent * 37 + k * 63) % 360;
-                    float sc = baseScale * (k == 0 ? 1.12f : 0.98f + 0.12f * (k % 2));
-                    SpawnPart(prefabs[pIdx], pos, yaw, sc, clusterParent, zoneId, reqLvl,
-                        hp, pieces, unitPrice, kind, labels[pIdx], -1, false, false, false, woodFlags[pIdx]);
-                }
-                for (int tier = 1; tier <= stackTiers; tier++)
-                {
-                    int topIdx = (clusterParent + count + tier) % prefabs.Length;
-                    Vector3 stackPos = new Vector3(center.x, center.y + (tier * 1.02f) * baseScale, center.z);
-                    float yaw = (clusterParent * 53 + tier * 41) % 360;
-                    float sc = baseScale * (tier == 1 ? 0.94f : 0.82f);
-                    SpawnPart(prefabs[topIdx], stackPos, yaw, sc, clusterParent, zoneId, reqLvl,
-                        hp, pieces, unitPrice, kind, "堆叠·" + labels[topIdx], -1, false, false, false, woodFlags[topIdx]);
-                }
-            }
-
-            // Continuous jittered grid filler: wall-to-wall dense scrap mountains across the entire 260m world!
-            void FillScrapField(
-                float xMin, float xMax, float zMin, float zMax, float y,
-                float stepX, float stepZ, int perCluster, float clusterRadius, float baseScale,
-                int zoneId, int reqLvl, int hp, int pieces, int unitPrice, int kind,
-                GameObject[] prefabs, string[] labels, bool[] woodFlags, int maxStackTiers)
-            {
-                int row = 0;
-                for (float z = zMin; z <= zMax + 0.01f; z += stepZ, row++)
-                {
-                    int col = 0;
-                    for (float x = xMin; x <= xMax + 0.01f; x += stepX, col++)
-                    {
-                        int h = row * 73 + col * 137 + zoneId * 19;
-                        float jx = ((h % 9) - 4) * 0.22f;
-                        float jz = (((h / 9) % 9) - 4) * 0.22f;
-                        Vector3 c = new Vector3(Mathf.Clamp(x + jx, xMin, xMax), y, Mathf.Clamp(z + jz, zMin, zMax));
-                        int tiers = maxStackTiers <= 0 ? 0 : (((row + col) % 3 == 0) ? maxStackTiers : 1);
-                        SpawnCluster(c, perCluster, clusterRadius, baseScale, zoneId, reqLvl, hp, pieces, unitPrice, kind,
-                            prefabs, labels, woodFlags, tiers);
-                    }
-                }
-            }
-
-            GameObject[] t1Prefabs = { cratePrefab, tirePrefab, drumPrefab };
-            string[] t1Labels = { "工业木箱", "废弃轮胎堆", "锈蚀铁皮桶" };
-            bool[] t1Wood = { true, false, false };
-
-            // --- T1 Light Yard (Lv.1): Wall-to-wall packed scrap mountains right outside Hub gate! ---
-            SpawnPart(cratePrefab, new Vector3(-2.0f, 0f, -76.5f), 6f, 1.10f, 1001, 1, 1, 22, 3, 2, 0, "起步木箱 A", -1, false, false, false, true);
-            SpawnPart(cratePrefab, new Vector3(2.0f, 0f, -76.5f), -8f, 1.10f, 1002, 1, 1, 22, 3, 2, 0, "起步木箱 B", -1, false, false, false, true);
-            SpawnPart(drumPrefab, new Vector3(-3.8f, 0f, -75.0f), 22f, 1.08f, 1003, 1, 1, 24, 3, 2, 0, "起步铁桶 A", -1, false, false, false, false);
-            SpawnPart(drumPrefab, new Vector3(3.8f, 0f, -75.0f), -18f, 1.08f, 1004, 1, 1, 24, 3, 2, 0, "起步铁桶 B", -1, false, false, false, false);
-            SpawnPart(tirePrefab, new Vector3(-2.6f, 0f, -72.8f), 40f, 1.06f, 1005, 1, 1, 24, 3, 2, 0, "起步轮胎堆 A", -1, false, false, false, false);
-            SpawnPart(tirePrefab, new Vector3(2.6f, 0f, -72.8f), -35f, 1.06f, 1006, 1, 1, 24, 3, 2, 0, "起步轮胎堆 B", -1, false, false, false, false);
-            SpawnPart(cratePrefab, new Vector3(-2.0f, 1.12f, -76.5f), 28f, 0.96f, 1001, 1, 1, 20, 3, 2, 0, "堆叠·起步木箱 A", -1, false, false, false, true);
-            SpawnPart(cratePrefab, new Vector3(2.0f, 1.12f, -76.5f), -24f, 0.96f, 1002, 1, 1, 20, 3, 2, 0, "堆叠·起步木箱 B", -1, false, false, false, true);
-
-            // Shoulder-to-shoulder T1 scrap sea covering South / SW / SE yard (4.5m grid, 5 props + 2-3 high pyramid stacks!)
-            FillScrapField(-123f, 123f, -77f, -29f, 0f, 4.6f, 4.4f, 5, 1.55f, 1.12f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
-            // Extra dense scrap walls right along Central South Highway shoulders!
-            for (float z = -76f; z <= -29f; z += 3.2f)
-            {
-                SpawnCluster(new Vector3(-4.4f, 0f, z), 3, 1.25f, 1.08f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
-                SpawnCluster(new Vector3(4.4f, 0f, z), 3, 1.25f, 1.08f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 2);
-            }
-
-            // --- T2 Auto Garage (West, Lv.2): Bumper-to-bumper wrecked car & stacked salvage sea ---
-            GameObject[] t2Prefabs = { carPrefab, tirePrefab, drumPrefab, genPrefab, cratePrefab };
-            string[] t2Labels = { "报废轿车", "汽修轮胎堆", "机油废桶", "柴油发电机", "汽修零件箱" };
-            bool[] t2Wood = { false, false, false, false, true };
-            FillScrapField(-123f, -31f, -28f, 49f, 0f, 5.0f, 4.8f, 5, 1.75f, 1.12f, 2, 2, 130, 3, 8, 1, t2Prefabs, t2Labels, t2Wood, 2);
-
-            // --- T3 Rust Steel Mill (East, Lv.3 outer + Lv.4 furnace floor & +4.5m upper deck) ---
-            GameObject[] t3Lv3Prefabs = { girderPrefab, drumPrefab, genPrefab };
-            string[] t3Lv3Labels = { "炼钢外围钢梁", "重型废料桶组", "废弃鼓风机" };
-            bool[] t3Wood = { false, false, false };
-            FillScrapField(31f, 123f, -28f, -7f, 0f, 4.6f, 4.5f, 5, 1.65f, 1.15f, 3, 3, 380, 4, 32, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, 2);
-
-            GameObject[] t3Lv4Prefabs = { girderPrefab, genPrefab, girderPrefab };
-            string[] t3Lv4Labels = { "重型高炉钢构", "高炉配电模块", "轧钢支撑梁" };
-            FillScrapField(42f, 123f, -1f, 42f, 0f, 5.0f, 4.8f, 5, 1.75f, 1.20f, 3, 4, 720, 5, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
-            // Upper Steel Mill Mezzanine Deck (Y = 4.5m, packed steel trusses!)
-            FillScrapField(64f, 102f, 11f, 29f, 4.5f, 4.4f, 4.2f, 4, 1.50f, 1.15f, 3, 4, 760, 5, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
-
-            // --- T4 Heavy Shipyard (North-West, Lv.5 lower + Lv.6 +3.0m drydock) ---
-            GameObject[] t4Lv5Prefabs = { excavatorPrefab, girderPrefab, genPrefab };
-            string[] t4Lv5Labels = { "报废重型挖掘机", "船坞重钢梁", "船用柴油机组" };
-            FillScrapField(-123f, -33f, 52f, 84f, 0f, 5.4f, 5.0f, 5, 1.90f, 1.22f, 4, 5, 1650, 6, 115, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, 1);
-
-            GameObject[] t4Lv6Prefabs = { excavatorPrefab, girderPrefab, transformerPrefab };
-            string[] t4Lv6Labels = { "干船坞龙门残骸", "船体装甲桁架", "港口变电箱" };
-            FillScrapField(-118f, -38f, 90f, 118f, 3.0f, 5.2f, 5.0f, 5, 1.85f, 1.25f, 4, 6, 2800, 7, 165, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, 1);
-
-            // --- T5 Sunken Energy Pit (North-East, Lv.6 rim/flanks + Lv.7 deep pit floor) ---
-            GameObject[] t5Lv6Prefabs = { transformerPrefab, girderPrefab, genPrefab };
-            string[] t5Lv6Labels = { "高压变电站节点", "深坑电缆桁架", "稳压电容柜" };
-            FillScrapField(34f, 123f, 49f, 50.5f, 0f, 4.8f, 4.0f, 4, 1.60f, 1.22f, 5, 6, 4400, 10, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 1);
-            FillScrapField(34f, 123f, 60f, 89f, -8.0f, 5.2f, 4.8f, 5, 1.85f, 1.25f, 5, 6, 4800, 10, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 1);
-
-            GameObject[] t5Lv7Prefabs = { transformerPrefab, armorWingPrefab, transformerPrefab, girderPrefab };
-            string[] t5Lv7Labels = { "深坑超高压能源阵", "深坑机甲装甲残骸", "高能反应堆电容", "超导支撑骨架" };
-            bool[] t5Wood = { false, false, false, false };
-            FillScrapField(34f, 123f, 93f, 123f, -8.0f, 5.2f, 4.8f, 5, 1.95f, 1.28f, 5, 7, 8200, 12, 410, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, 2);
-
-            // --- T6 Center Titan Reactor Plaza (Y = +2.5m, center (0, 2.5, 14): 12 Parts in 4 Locked Groups + Quantum-Only Core!) ---
-            Vector3 titanCenter = new Vector3(0f, 2.5f, 14f);
-            int[] g0 = new int[3], g1 = new int[3], g2 = new int[3], g3 = new int[3];
-
-            // Group 0: Outer Shield Wings (radius 14.5m, Lv.7, unlocked at start)
-            for (int i = 0; i < 3; i++)
-            {
-                float ang = i * 120f;
-                float rad = ang * Mathf.Deg2Rad;
-                Vector3 p = titanCenter + new Vector3(Mathf.Sin(rad) * 14.5f, 0f, Mathf.Cos(rad) * 14.5f);
-                g0[i] = SpawnPart(armorWingPrefab, p, ang + 180f, 1.75f, 9000, 6, 7, 180000, 25, 2000, 2, "泰坦 I 组·外环护盾翼", 0, false, true, false);
-            }
-            // Group 1: Secondary Cooling Plates (radius 10.5m, Lv.7, locked until Group 0 cleared)
-            for (int i = 0; i < 3; i++)
-            {
-                float ang = i * 120f + 60f;
-                float rad = ang * Mathf.Deg2Rad;
-                Vector3 p = titanCenter + new Vector3(Mathf.Sin(rad) * 10.5f, 0f, Mathf.Cos(rad) * 10.5f);
-                g1[i] = SpawnPart(titanPlatePrefab, p, ang + 180f, 1.55f, 9000, 6, 7, 240000, 28, 2400, 2, "泰坦 II 组·冷却外甲", 1, true, true, false);
-            }
-            // Group 2: Inner Stabilizer Armor (radius 7.2m, Lv.8, locked until Group 1 cleared)
-            for (int i = 0; i < 3; i++)
-            {
-                float ang = i * 120f;
-                float rad = ang * Mathf.Deg2Rad;
-                Vector3 p = titanCenter + new Vector3(Mathf.Sin(rad) * 7.2f, 0.4f, Mathf.Cos(rad) * 7.2f);
-                g2[i] = SpawnPart(titanPlatePrefab, p, ang + 180f, 1.65f, 9000, 6, 8, 320000, 30, 2800, 2, "泰坦 III 组·稳压内甲", 2, true, true, false);
-            }
-            // Group 3: Core Containment Wings (radius 4.6m, Lv.8, locked until Group 2 cleared)
-            for (int i = 0; i < 3; i++)
-            {
-                float ang = i * 120f + 60f;
-                float rad = ang * Mathf.Deg2Rad;
-                Vector3 p = titanCenter + new Vector3(Mathf.Sin(rad) * 4.6f, 1.0f, Mathf.Cos(rad) * 4.6f);
-                g3[i] = SpawnPart(armorWingPrefab, p, ang + 180f, 1.45f, 9000, 6, 8, 380000, 32, 3200, 2, "泰坦 IV 组·核心约束翼", 3, true, true, false);
-            }
-            // Final Core: Towering Central Reactor Core (Lv.8 Quantum Handheld ONLY!)
-            int coreId = SpawnPart(titanCorePrefab, titanCenter, 0f, 2.4f, 9000, 6, 8, 450000, 40, 4000, 2, "沉睡泰坦·终极核心", 4, true, false, true);
-
-            // =========================================================================
-            // ULTRA-DENSE INFILL & TOWERING MOUND PASS (Appended as IDs 9840+ so existing
-            // 9,839-part saves migrate 100% losslessly with exact prefix preservation!)
-            // Chunky 1.26x-1.40x scale + 3-4 high stacks close every alley & empty Hub flank!
-            // =========================================================================
-            // 1. T1 Staggered Alley Infill (closes every bare gap across South yard with towering mounds)
-            FillScrapField(-120.7f, 120.7f, -74.8f, -31.2f, 0f, 4.6f, 4.4f, 2, 1.35f, 1.32f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
-            // 2. T1 West & East Hub-Flanking Junkyard Basins (fills the previously bare asphalt flanks beside Hub!)
-            FillScrapField(-122f, -33.5f, -120f, -80f, 0f, 5.2f, 5.0f, 4, 1.55f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
-            FillScrapField(30.5f, 122f, -120f, -80f, 0f, 5.2f, 5.0f, 4, 1.55f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
-            // 3. Extra Dense Highway Shoulder Mounds right outside Hub North Arch
-            for (float z = -75.5f; z <= -30f; z += 3.2f)
-            {
-                SpawnCluster(new Vector3(-7.0f, 0f, z), 2, 1.35f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
-                SpawnCluster(new Vector3(7.0f, 0f, z), 2, 1.35f, 1.30f, 1, 1, 24, 3, 2, 0, t1Prefabs, t1Labels, t1Wood, 3);
-            }
-            // 4. T2 Auto Garage Staggered Infill (Lv.2)
-            FillScrapField(-120.5f, -33.5f, -25.6f, 46.6f, 0f, 5.0f, 4.8f, 2, 1.65f, 1.32f, 2, 2, 130, 3, 8, 1, t2Prefabs, t2Labels, t2Wood, 2);
-            // 5. T3 Rust Steel Mill Staggered Infill (Lv.3 + Lv.4 + +4.5m Mezzanine)
-            FillScrapField(33.3f, 120.7f, -25.8f, -9.2f, 0f, 4.6f, 4.5f, 2, 1.55f, 1.32f, 3, 3, 380, 3, 32, 1, t3Lv3Prefabs, t3Lv3Labels, t3Wood, 2);
-            FillScrapField(44.5f, 120.5f, 1.4f, 39.6f, 0f, 5.0f, 4.8f, 2, 1.65f, 1.35f, 3, 4, 720, 4, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
-            FillScrapField(66.2f, 99.8f, 13.1f, 26.9f, 4.5f, 4.4f, 4.2f, 2, 1.45f, 1.30f, 3, 4, 760, 4, 48, 1, t3Lv4Prefabs, t3Lv4Labels, t3Wood, 2);
-            // 6. T4 Heavy Shipyard Staggered Infill (Lv.5 + Lv.6 Drydock)
-            FillScrapField(-120.3f, -35.7f, 54.5f, 81.5f, 0f, 5.4f, 5.0f, 2, 1.75f, 1.36f, 4, 5, 1650, 4, 115, 1, t4Lv5Prefabs, t4Lv5Labels, t3Wood, 2);
-            FillScrapField(-115.4f, -40.6f, 92.5f, 115.5f, 3.0f, 5.2f, 5.0f, 2, 1.75f, 1.38f, 4, 6, 2800, 5, 165, 2, t4Lv6Prefabs, t4Lv6Labels, t3Wood, 2);
-            // 7. T5 Sunken Energy Pit Staggered Infill (Lv.6 + Lv.7 Deep Pit)
-            FillScrapField(36.6f, 120.4f, 62.4f, 86.6f, -8.0f, 5.2f, 4.8f, 2, 1.75f, 1.38f, 5, 6, 4800, 6, 230, 1, t5Lv6Prefabs, t5Lv6Labels, t3Wood, 2);
-            FillScrapField(36.6f, 120.4f, 95.4f, 120.6f, -8.0f, 5.2f, 4.8f, 2, 1.85f, 1.40f, 5, 7, 8200, 8, 410, 2, t5Lv7Prefabs, t5Lv7Labels, t5Wood, 3);
-
-            // Configure initial snapshot template & vehicles
-            boot.partTransforms = partTransforms.ToArray();
-            boot.authoredTemplate = template;
-            boot.state.titan.group0Ids = g0;
-            boot.state.titan.group1Ids = g1;
-            boot.state.titan.group2Ids = g2;
-            boot.state.titan.group3Ids = g3;
-            boot.state.titan.corePartId = coreId;
+            // Retain the small garage and Titan seed only. EnsureCatalogTemplate hydrates the rest.
+            var catalog = Phase3WorldCatalog.BuildCatalog();
+            boot.state.titan.group0Ids = catalog.group0Ids;
+            boot.state.titan.group1Ids = catalog.group1Ids;
+            boot.state.titan.group2Ids = catalog.group2Ids;
+            boot.state.titan.group3Ids = catalog.group3Ids;
+            boot.state.titan.corePartId = catalog.corePartId;
             boot.state.vehicles.Clear();
             for (int i = 0; i < 3; i++)
             {
@@ -449,8 +204,12 @@ namespace ScrapBreaker
 
             AssetDatabase.SaveAssets();
             if (!EditorSceneManager.SaveScene(scene, ScenePath)) throw new IOException("Failed to save " + ScenePath);
+            long bytes = new FileInfo(ScenePath).Length;
+            if (bytes >= SceneByteLimit)
+                throw new InvalidDataException($"Phase 3 scene exceeds the compact storage budget ({bytes:N0} bytes).");
             RegisterSceneInBuildSettings(ScenePath);
-            Debug.Log("Phase 3 World (260m x 260m) built successfully: " + template.Count + " parts across 6 tiers, 16 chunks, 3 vehicles, 12-part Titan.");
+            Debug.Log($"Phase 3 world built (390 m, {chunkRoots.Length} chunks, {catalog.template.Count:N0} catalog parts, {bytes:N0} scene bytes).");
+            return true;
         }
 
         // =========================================================================
@@ -459,29 +218,29 @@ namespace ScrapBreaker
 
         static void BuildTerrainAndBoundaries(Transform parent)
         {
-            // Seamless split floor leaving [-130..30] & [30..130, -130..56] at Y=0, and NE pit [30..130, 56..130] sunken to Y=-8m!
-            AddBlock("Ground_WestMain", new Vector3(-50f, -0.5f, 0f), new Vector3(160f, 1f, 260f), matAsphalt, parent, 9);
-            AddBlock("Ground_SouthEast", new Vector3(80f, -0.5f, -37f), new Vector3(100f, 1f, 186f), matAsphalt, parent, 9);
-            AddBlock("Ground_T5_DeepPitFloor", new Vector3(80f, -8.5f, 93f), new Vector3(100f, 1f, 74f), matPitRock, parent, 9);
+            // Three contiguous slabs leave the entire north-east pit open, including its outer ring.
+            AddBlock("Ground_WestMain", new Vector3(-82.5f, -0.5f, 0f), new Vector3(225f, 1f, 390f), matAsphalt, parent, 9);
+            AddBlock("Ground_SouthEast", new Vector3(112.5f, -0.5f, -69.5f), new Vector3(165f, 1f, 251f), matAsphalt, parent, 9);
+            AddBlock("Ground_T5_DeepPitFloor", new Vector3(112.5f, -8.5f, 125.5f), new Vector3(165f, 1f, 139f), matPitRock, parent, 9);
 
-            // Sunken pit retaining walls (leaving an 18m-wide ramp cut at X in [56..74], Z=56)
-            AddBlock("PitWall_West", new Vector3(29.5f, -4f, 93f), new Vector3(1f, 8f, 74f), matConcrete, parent, 9);
+            // Retaining wall openings at x = 56..74 and 141..159.
+            AddBlock("PitWall_West", new Vector3(29.5f, -4f, 125.5f), new Vector3(1f, 8f, 139f), matConcrete, parent, 9);
             AddBlock("PitWall_SouthL", new Vector3(43f, -4f, 55.5f), new Vector3(26f, 8f, 1f), matConcrete, parent, 9);
-            AddBlock("PitWall_SouthR", new Vector3(102f, -4f, 55.5f), new Vector3(56f, 8f, 1f), matConcrete, parent, 9);
-
-            // Wide driveable ramp into T5 Energy Deep Pit (flush with Ground_SouthEast edge Z=56, Y=0 down to Z=90, Y=-8m)
+            AddBlock("PitWall_SouthM", new Vector3(107.5f, -4f, 55.5f), new Vector3(67f, 8f, 1f), matConcrete, parent, 9);
+            AddBlock("PitWall_SouthR", new Vector3(177f, -4f, 55.5f), new Vector3(36f, 8f, 1f), matConcrete, parent, 9);
             AddRamp("Pit_MainDriveRamp", new Vector3(65f, 0f, 56f), new Vector3(65f, -8f, 90f), 18f, matRoad, parent, 9);
+            AddRamp("Pit_EastDriveRamp", new Vector3(150f, 0f, 56f), new Vector3(150f, -8f, 90f), 18f, matRoad, parent, 9);
             AddRamp("Pit_RampRailL", new Vector3(55.7f, 0.5f, 56f), new Vector3(55.7f, -7.5f, 90f), 0.6f, matGlowMagenta, parent, 0);
             AddRamp("Pit_RampRailR", new Vector3(74.3f, 0.5f, 56f), new Vector3(74.3f, -7.5f, 90f), 0.6f, matGlowCyan, parent, 0);
+            AddRamp("Pit_EastRailL", new Vector3(140.7f, 0.5f, 56f), new Vector3(140.7f, -7.5f, 90f), 0.6f, matGlowMagenta, parent, 0);
+            AddRamp("Pit_EastRailR", new Vector3(159.3f, 0.5f, 56f), new Vector3(159.3f, -7.5f, 90f), 0.6f, matGlowCyan, parent, 0);
 
-            // Perimeter industrial fortress walls around 260m x 260m world
-            AddBlock("Perimeter_West", new Vector3(-130.5f, 4f, 0f), new Vector3(1f, 10f, 262f), matDarkSteel, parent, 0);
-            AddBlock("Perimeter_East", new Vector3(130.5f, 4f, 0f), new Vector3(1f, 10f, 262f), matDarkSteel, parent, 0);
-            AddBlock("Perimeter_South", new Vector3(0f, 4f, -130.5f), new Vector3(262f, 10f, 1f), matDarkSteel, parent, 0);
-            AddBlock("Perimeter_North", new Vector3(0f, 4f, 130.5f), new Vector3(262f, 10f, 1f), matDarkSteel, parent, 0);
-            // Pit-depth outer backing walls on NE corner
-            AddBlock("Perimeter_EastPit", new Vector3(130.5f, -4f, 93f), new Vector3(1f, 8f, 76f), matPitRock, parent, 0);
-            AddBlock("Perimeter_NorthPit", new Vector3(80f, -4f, 130.5f), new Vector3(102f, 8f, 1f), matPitRock, parent, 0);
+            AddBlock("Perimeter_West", new Vector3(-195.5f, 4f, 0f), new Vector3(1f, 10f, 390f), matDarkSteel, parent, 0);
+            AddBlock("Perimeter_East", new Vector3(195.5f, 4f, 0f), new Vector3(1f, 10f, 390f), matDarkSteel, parent, 0);
+            AddBlock("Perimeter_South", new Vector3(0f, 4f, -195.5f), new Vector3(392f, 10f, 1f), matDarkSteel, parent, 0);
+            AddBlock("Perimeter_North", new Vector3(0f, 4f, 195.5f), new Vector3(392f, 10f, 1f), matDarkSteel, parent, 0);
+            AddBlock("Perimeter_EastPit", new Vector3(195.5f, -4.5f, 125.5f), new Vector3(1f, 7f, 139f), matPitRock, parent, 0);
+            AddBlock("Perimeter_NorthPit", new Vector3(113f, -4.5f, 195.5f), new Vector3(166f, 7f, 1f), matPitRock, parent, 0);
         }
 
         static Transform BuildHubComplex(Transform parent, Vector3 hubPos)
@@ -533,10 +292,26 @@ namespace ScrapBreaker
             // Central North-South Highway (Hub -> Titan Plaza South Ramp)
             AddBlock("Road_CentralSouth", new Vector3(0f, 0.02f, -53f), new Vector3(12f, 0.04f, 52f), matRoad, roadRoot, 9);
             // West-East Cross Highway (T2 Auto Garage <-> Titan Plaza <-> T3 Steel Mill)
-            AddBlock("Road_WestMain", new Vector3(-78f, 0.02f, -34f), new Vector3(104f, 0.04f, 10f), matRoad, roadRoot, 9);
-            AddBlock("Road_EastMain", new Vector3(78f, 0.02f, -34f), new Vector3(104f, 0.04f, 10f), matRoad, roadRoot, 9);
-            // North Ring Highway (T4 Shipyard <-> Titan Plaza North <-> T5 Pit Ramp Entrance)
-            AddBlock("Road_NorthRing", new Vector3(0f, 0.02f, 52f), new Vector3(160f, 0.04f, 10f), matRoad, roadRoot, 9);
+            AddBlock("Road_WestMain", new Vector3(-108f, 0.02f, -34f), new Vector3(164f, 0.04f, 10f), matRoad, roadRoot, 9);
+            AddBlock("Road_EastMain", new Vector3(108f, 0.02f, -34f), new Vector3(164f, 0.04f, 10f), matRoad, roadRoot, 9);
+            AddBlock("Road_NorthRing", new Vector3(1f, 0.02f, 52f), new Vector3(314f, 0.04f, 10f), matRoad, roadRoot, 9);
+            AddBlock("Road_SouthRing", new Vector3(0f, 0.02f, -146f), new Vector3(302f, 0.04f, 10f), matRoad, roadRoot, 9);
+            // Split at the intersections to avoid coincident driving surfaces and z-fighting.
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float x = side * 146f;
+                string flank = side < 0 ? "West" : "East";
+                AddBlock("Road_" + flank + "FlankS", new Vector3(x, 0.02f, -90f), new Vector3(10f, 0.04f, 102f), matRoad, roadRoot, 9);
+                AddBlock("Road_" + flank + "FlankN", new Vector3(x, 0.02f, 9f), new Vector3(10f, 0.04f, 76f), matRoad, roadRoot, 9);
+                BuildStreetLamp("SouthRing_" + flank, new Vector3(side * 152f, 0f, -140f), matGlowAmber, matConeAmber, roadRoot);
+                BuildStreetLamp("NorthRing_" + flank, new Vector3(side * 139f, 0f, 46f), matGlowCyan, matConeCyan, roadRoot);
+                SpawnPointLight("SouthJunction_" + flank, new Vector3(x, 7.6f, -146f), "E8A65C", 15f, 28f, roadRoot);
+            }
+            // The salvage field north of the ring reaches z=71. Mark only the clear ramp landing.
+            AddBlock("Road_OuterDock", new Vector3(-148f, .02f, 73f), new Vector3(14f, .04f, 4f), matRoad, roadRoot, 9);
+            for (int side = -1; side <= 1; side += 2)
+                AddDecorBlock("DockLandingEdge_" + side, new Vector3(-148f + side * 6.8f, .05f, 73f),
+                    new Vector3(.35f, .02f, 4f), matGlowCyan, roadRoot);
 
             // Weathered industrial dashed lane markings (zero-collider decor, statically batched)
             for (float z = -74f; z <= -32f; z += 6.5f)
@@ -547,6 +322,14 @@ namespace ScrapBreaker
                 AddDecorBlock("Dash_E_" + (int)x, new Vector3(x, 0.048f, -34f), new Vector3(3.4f, 0.015f, 0.24f), matHazardPaint, roadRoot);
             for (float x = -72f; x <= 72f; x += 8.0f)
                 AddDecorBlock("Dash_N_" + (int)x, new Vector3(x, 0.048f, 52f), new Vector3(3.4f, 0.015f, 0.24f), matHazardPaint, roadRoot);
+
+            // Long reflective center stripes distinguish the outer loop from the dashed inner roads.
+            AddDecorBlock("RingStripe_S", new Vector3(0f, .048f, -146f), new Vector3(280f, .015f, .16f), matHazardPaint, roadRoot);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                AddDecorBlock("RingStripe_S_" + side, new Vector3(side * 146f, .048f, -90f), new Vector3(.16f, .015f, 96f), matHazardPaint, roadRoot);
+                AddDecorBlock("RingStripe_N_" + side, new Vector3(side * 146f, .048f, 9f), new Vector3(.16f, .015f, 70f), matHazardPaint, roadRoot);
+            }
 
             // Street Lamp Towers along Main Boulevards
             Vector3[] lampPositions =
@@ -581,6 +364,15 @@ namespace ScrapBreaker
             BuildStreetLamp("T1_FlankLampE", new Vector3(56f, 0f, -86f), matGlowAmber, matConeAmber, root);
             SpawnPointLight("T1_FlankPoolW", new Vector3(-56f, 7.6f, -86f), "ECA65A", 16f, 30f, root);
             SpawnPointLight("T1_FlankPoolE", new Vector3(56f, 7.6f, -86f), "ECA65A", 16f, 30f, root);
+
+            // Mark the far end of the south junkyard without putting posts among catalog piles.
+            for (int i = -1; i <= 1; i++)
+            {
+                var edge = new Vector3(i * 88f, 0f, -194f);
+                AddBlock("T1_SouthJunkyardTower_" + i, edge + Vector3.up * 6f, new Vector3(2f, 12f, 1.5f), matRustSteel, root, 0);
+                AddDecorBlock("T1_SouthFloodBar_" + i, edge + new Vector3(0f, 11f, 1f), new Vector3(9f, .6f, .6f), matGlowAmber, root);
+                SpawnVolumetricCone("T1_SouthShaft_" + i, edge + new Vector3(0f, 10.7f, 1f), 10.6f, 6f, matConeAmber, root);
+            }
         }
 
         static void BuildZoneArchitecture_T2Garage(Transform parent)
@@ -604,6 +396,19 @@ namespace ScrapBreaker
             }
             SpawnPointLight("T2_BayLight1", new Vector3(-76f, 6.0f, -14f), "E8AE72", 16f, 34f, root);
             SpawnPointLight("T2_BayLight2", new Vector3(-76f, 6.0f, 18f), "E8AE72", 16f, 34f, root);
+
+            // Span the western ring road. Columns share the clear strips reserved by the catalog.
+            AddBlock("T2_OuterCarport", new Vector3(-152f, 9f, -14f), new Vector3(46f, .5f, 15f), matDarkSteel, root, 0);
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float z = -14f + side * 6.8f;
+                AddBlock("T2_OuterGantry_" + side, new Vector3(-152f, 8.2f, z), new Vector3(46f, 1.1f, 1f), matRustSteel, root, 0);
+                AddDecorBlock("T2_OuterTrim_" + side, new Vector3(-152f, 8.2f, z + side * .55f), new Vector3(42f, .24f, .14f), matGlowAmber, root);
+                foreach (float x in new[] { -174f, -130f })
+                    AddBlock($"T2_OuterPost_{side}_{x}", new Vector3(x, 4f, z), new Vector3(.8f, 8f, .8f), matRustSteel, root, 0);
+            }
+            SpawnPointLight("T2_OuterWorkLight", new Vector3(-152f, 7.4f, -14f), "E8AE72", 16f, 34f, root);
+            SpawnVolumetricCone("T2_OuterShaft", new Vector3(-152f, 8.6f, -14f), 8.5f, 5.5f, matConeAmber, root);
         }
 
         static void BuildZoneArchitecture_T3SteelMill(Transform parent)
@@ -634,6 +439,19 @@ namespace ScrapBreaker
             SpawnPointLight("T3_FurnaceLight1", new Vector3(84f, 11f, 20f), "E08B58", 22f, 48f, root);
             SpawnPointLight("T3_FurnaceMouthGlow", new Vector3(107f, 4.8f, 18f), "FF7B36", 24f, 34f, root);
             SpawnVolumetricCone("T3_FurnaceShaft", new Vector3(106f, 14.2f, 18f), 14.0f, 6.8f, matConeAmber, root);
+
+            // Open foundry floor at y=0. Only the two lines of reserved column bases meet the ground.
+            foreach (float x in new[] { 130f, 158f, 184f })
+            {
+                AddBlock("T3_OuterPostS_" + x, new Vector3(x, 6f, -4f), new Vector3(1f, 12f, 1f), matRustSteel, root, 0);
+                AddBlock("T3_OuterPostN_" + x, new Vector3(x, 6f, 44f), new Vector3(1f, 12f, 1f), matRustSteel, root, 0);
+                AddBlock("T3_OuterTruss_" + x, new Vector3(x, 12f, 20f), new Vector3(1.4f, 1.4f, 50f), matRustSteel, root, 0);
+                AddDecorBlock("T3_OuterHeatStrip_" + x, new Vector3(x, 11.2f, 20f), new Vector3(.45f, .22f, 32f), matGlowAmber, root);
+                SpawnVolumetricCone("T3_OuterShaft_" + x, new Vector3(x, 11f, 20f), 10.9f, 6.5f, matConeAmber, root);
+            }
+            foreach (float z in new[] { 6f, 34f })
+                AddBlock("T3_OuterRail_" + z, new Vector3(158.5f, 13.2f, z), new Vector3(65f, 1f, 1.5f), matDarkSteel, root, 0);
+            SpawnPointLight("T3_OuterFoundryLight", new Vector3(158f, 10.5f, 20f), "FF873D", 23f, 45f, root);
         }
 
         static void BuildZoneArchitecture_T4Shipyard(Transform parent)
@@ -665,6 +483,22 @@ namespace ScrapBreaker
             SpawnPointLight("T4_DockLight", new Vector3(-78f, 14f, 96f), "A8CBE0", 24f, 54f, root);
             SpawnVolumetricCone("T4_CraneShaftS", new Vector3(-78f, 19.2f, 92f), 16.0f, 7.2f, matConeCyan, root);
             SpawnVolumetricCone("T4_CraneShaftN", new Vector3(-78f, 19.2f, 112f), 16.0f, 7.2f, matConeCyan, root);
+
+            AddBlock("T4_OuterDrydockPlatform", new Vector3(-151f, 1.5f, 121f), new Vector3(62f, 3f, 68f), matConcrete, root, 9);
+            AddRamp("T4_OuterDrydockRamp", new Vector3(-148f, 0f, 75f), new Vector3(-148f, 3f, 87f), 14f, matRoad, root, 9);
+            foreach (float x in new[] { -172f, -128f })
+            {
+                AddBlock("T4_OuterRail_" + x, new Vector3(x, 25f, 120f), new Vector3(2f, 2f, 60f), matDarkSteel, root, 0);
+                foreach (float z in new[] { 92f, 148f })
+                    AddBlock($"T4_OuterLeg_{x}_{z}", new Vector3(x, 13.5f, z), new Vector3(2f, 21f, 2f), matRustSteel, root, 0);
+            }
+            foreach (float z in new[] { 92f, 148f })
+            {
+                AddBlock("T4_OuterBridge_" + z, new Vector3(-150f, 24f, z), new Vector3(54f, 2.2f, 2.4f), matRustSteel, root, 0);
+                AddDecorBlock("T4_OuterBeacon_" + z, new Vector3(-150f, 24f, z - 1.25f), new Vector3(16f, .55f, .2f), matGlowCyan, root);
+                SpawnVolumetricCone("T4_OuterShaft_" + z, new Vector3(-150f, 22.8f, z), 19.7f, 8f, matConeCyan, root);
+            }
+            SpawnPointLight("T4_OuterDockLight", new Vector3(-150f, 17f, 101f), "A8CBE0", 24f, 54f, root);
         }
 
         static void BuildZoneArchitecture_T5EnergyPit(Transform parent)
@@ -673,11 +507,14 @@ namespace ScrapBreaker
             root.SetParent(parent, false);
             BuildGantryArch("T5_PitEntryArch", new Vector3(65f, 0f, 56f), 20f, 10.5f, 0f, matGlowMagenta, root);
 
-            // 4 Towering Energy Obelisk Pylons rising from the -8m pit floor up to +10m!
+            BuildGantryArch("T5_EastPitEntryArch", new Vector3(150f, 0f, 56f), 20f, 10.5f, 0f, matGlowMagenta, root);
+            SpawnPointLight("T5_EastPitLight", new Vector3(154f, 1f, 100f), "8C68B8", 24f, 54f, root);
             Vector3[] pylons =
             {
                 new Vector3(38f, -8f, 64f), new Vector3(120f, -8f, 64f),
-                new Vector3(38f, -8f, 122f), new Vector3(120f, -8f, 122f)
+                new Vector3(38f, -8f, 122f), new Vector3(120f, -8f, 122f),
+                new Vector3(176f, -8f, 64f), new Vector3(176f, -8f, 122f),
+                new Vector3(176f, -8f, 176f), new Vector3(110f, -8f, 176f), new Vector3(46f, -8f, 176f)
             };
             for (int i = 0; i < pylons.Length; i++)
             {
@@ -710,7 +547,7 @@ namespace ScrapBreaker
             AddDecorBlock("T6_GlowW", new Vector3(-26.5f, 2.55f, 14f), new Vector3(0.5f, 0.12f, 52f), matGlowCyan, root);
             AddDecorBlock("T6_GlowE", new Vector3(26.5f, 2.55f, 14f), new Vector3(0.5f, 0.12f, 52f), matGlowCyan, root);
 
-            // 4 Towering 22m Spotlight Monolith Towers visible from the entire 260m map!
+            // Plaza towers remain visible across the expanded arena.
             Vector3[] corners =
             {
                 new Vector3(-24f, 2.5f, -10f), new Vector3(24f, 2.5f, -10f),
@@ -759,17 +596,17 @@ namespace ScrapBreaker
             var main = motes.main;
             main.loop = true;
             main.playOnAwake = true;
-            main.maxParticles = 96;
+            main.maxParticles = 140;
             main.startLifetime = new ParticleSystem.MinMaxCurve(6.5f, 11f);
             main.startSpeed = new ParticleSystem.MinMaxCurve(0.20f, 0.55f);
             main.startSize = new ParticleSystem.MinMaxCurve(0.055f, 0.11f);
             main.startColor = new ParticleSystem.MinMaxGradient(Hex("8EB8D8"), Hex("E8AE68"));
             main.simulationSpace = ParticleSystemSimulationSpace.World;
             var emission = motes.emission;
-            emission.rateOverTime = 11f;
+            emission.rateOverTime = 16f;
             var shape = motes.shape;
             shape.shapeType = ParticleSystemShapeType.Box;
-            shape.scale = new Vector3(195f, 13f, 195f);
+            shape.scale = new Vector3(350f, 14f, 350f);
             var colLife = motes.colorOverLifetime;
             colLife.enabled = true;
             var grad = new Gradient();
@@ -960,7 +797,7 @@ namespace ScrapBreaker
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = Hex("121B28");
-            RenderSettings.fogDensity = 0.0018f;
+            RenderSettings.fogDensity = 0.00115f;
 
             // Global sky reflection probe so brushed steel & rain-damp puddles reflect the moonlit sky cleanly
             var probeGo = new GameObject("World_SkyReflectionProbe");
@@ -968,7 +805,7 @@ namespace ScrapBreaker
             var probe = probeGo.AddComponent<ReflectionProbe>();
             probe.mode = ReflectionProbeMode.Realtime;
             probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-            probe.size = new Vector3(280f, 90f, 280f);
+            probe.size = new Vector3(420f, 110f, 420f);
             probe.resolution = 256;
             probe.intensity = 1.18f;
             probe.clearFlags = ReflectionProbeClearFlags.Skybox;
@@ -978,82 +815,83 @@ namespace ScrapBreaker
             vol.sharedProfile = volumeProfile;
         }
 
-        static GameObject LoadModel(string name, Material mat, bool castShadows = true, bool generateLod1 = false)
+        static GameObject LoadModel(string name, Material mat, bool castShadows = true, bool generateLod1 = false, bool catalogProp = false)
         {
             string path = Root + "Art/Models/" + name + ".glb";
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
             if (!prefab) throw new FileNotFoundException("Missing model: " + path);
             var inst = Object.Instantiate(prefab);
-            inst.name = name;
-            var lod0Renderers = new List<Renderer>();
-            var lod1Renderers = new List<Renderer>();
-            var lod2Renderers = new List<Renderer>();
-            bool isCarProp = name.IndexOf("Car", StringComparison.OrdinalIgnoreCase) >= 0;
-
-            var filters = inst.GetComponentsInChildren<MeshFilter>(true);
-            for (int i = 0; i < filters.Length; i++)
+            GameObject saved;
+            try
             {
-                var mf = filters[i];
-                var mr = mf.GetComponent<MeshRenderer>();
-                if (!mr) continue;
-                mr.sharedMaterial = mat;
-                mr.shadowCastingMode = castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
-                lod0Renderers.Add(mr);
-
-                int srcTris = mf.sharedMesh ? mf.sharedMesh.triangles.Length / 3 : 0;
-                if (generateLod1 && srcTris > 1200)
+                inst.name = name;
+                var filters = inst.GetComponentsInChildren<MeshFilter>(true);
+                // The far renderer submits exactly one mesh and submesh per kind.
+                if (catalogProp)
                 {
-                    var lod1Mesh = BuildOrLoadSimplifiedLodMesh(mf.sharedMesh, 9, true, Generated + "LOD/" + name + "_" + i + "_LOD1.asset");
-                    if (lod1Mesh != null)
+                    if (filters.Length != 1 || !filters[0].sharedMesh || filters[0].sharedMesh.subMeshCount != 1 ||
+                        !filters[0].GetComponent<MeshRenderer>())
+                        throw new InvalidDataException(name + " requires a single joined mesh for instancing.");
+                    FitLocalBoxCollider(inst);
+                }
+
+                var lod0 = new List<Renderer>();
+                var lod1 = new List<Renderer>();
+                var lod2 = new List<Renderer>();
+                for (int i = 0; i < filters.Length; i++)
+                {
+                    var mf = filters[i];
+                    var mr = mf.GetComponent<MeshRenderer>();
+                    if (!mr) continue;
+                    mr.sharedMaterial = mat;
+                    mr.shadowCastingMode = castShadows ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                    lod0.Add(mr);
+                    var source = mf.sharedMesh;
+                    if (!catalogProp && (!generateLod1 || !source || source.GetIndexCount(0) <= 3600)) continue;
+
+                    string prefix = Generated + "LOD/" + name + "_" + i;
+                    var lod1Mesh = BuildOrLoadSimplifiedLodMesh(source, 9, true, prefix + "_LOD1.asset") ?? source;
+                    lod1.Add(CreateLodChild(inst.transform, mf, lod1Mesh, mat, "_LOD1"));
+                    if (catalogProp)
                     {
-                        lod1Renderers.Add(CreateLodChild(inst.transform, mf, lod1Mesh, mat, "_LOD1"));
+                        bool car = name == "Scrap_CarWreck";
+                        var lod2Mesh = BuildOrLoadSimplifiedLodMesh(source, car ? 4 : 6, car, prefix + "_LOD2.asset") ?? lod1Mesh;
+                        lod2.Add(CreateLodChild(inst.transform, mf, lod2Mesh, mat, "_LOD2"));
                     }
-                    if (srcTris > 6000)
+                }
+
+                if (lod1.Count > 0)
+                {
+                    var lg = inst.GetComponent<LODGroup>();
+                    if (!lg) lg = inst.AddComponent<LODGroup>();
+                    lg.fadeMode = LODFadeMode.None;
+                    lg.animateCrossFading = false;
+                    var levels = catalogProp
+                        ? new[] { new LOD(0.13f, lod0.ToArray()), new LOD(0.048f, lod1.ToArray()), new LOD(0.00005f, lod2.ToArray()) }
+                        : new[] { new LOD(0.10f, lod0.ToArray()), new LOD(0.0001f, lod1.ToArray()) };
+                    lg.SetLODs(levels);
+                    lg.RecalculateBounds();
+                    if (catalogProp)
                     {
-                        // Ultra-light far LOD2 (~160-1,050 tris, 94-99% reduction) so ALL 16,462 props across the whole 260m map render smoothly at once!
-                        var lod2Mesh = BuildOrLoadSimplifiedLodMesh(mf.sharedMesh, isCarProp ? 4 : 6, isCarProp, Generated + "LOD/" + name + "_" + i + "_LOD2.asset");
-                        if (lod2Mesh != null)
-                        {
-                            lod2Renderers.Add(CreateLodChild(inst.transform, mf, lod2Mesh, mat, "_LOD2"));
-                        }
+                        // At 70 degrees FOV, even the largest 1.6x instance must reach LOD2
+                        // by 42 m, before the nearest possible instancing handoff at 50 m.
+                        float lod1Cutoff = Mathf.Max(0.048f, (lg.size * 1.60f * 1.25f) / (1.400415f * 42f));
+                        float lod0Cutoff = Mathf.Max(0.13f, lod1Cutoff * 1.9f);
+                        levels[0].screenRelativeTransitionHeight = lod0Cutoff;
+                        levels[1].screenRelativeTransitionHeight = lod1Cutoff;
+                        lg.SetLODs(levels);
                     }
                 }
-            }
 
-            if (lod1Renderers.Count > 0)
-            {
-                var lg = inst.GetComponent<LODGroup>();
-                if (!lg) lg = inst.AddComponent<LODGroup>();
-                // Discrete opaque LOD switching: zero dither stipple, 100% Early-Z & SRP Batcher compatible!
-                lg.fadeMode = LODFadeMode.None;
-                lg.animateCrossFading = false;
-                if (lod2Renderers.Count > 0)
-                {
-                    // 0.0001f (~7,600m) ensures ZERO distance culling: every single alive scrap object on the 260m map renders at all times!
-                    lg.SetLODs(new[]
-                    {
-                        new LOD(0.13f, lod0Renderers.ToArray()),
-                        new LOD(0.048f, lod1Renderers.ToArray()),
-                        new LOD(0.0001f, lod2Renderers.ToArray())
-                    });
-                }
-                else
-                {
-                    lg.SetLODs(new[]
-                    {
-                        new LOD(0.10f, lod0Renderers.ToArray()),
-                        new LOD(0.0001f, lod1Renderers.ToArray())
-                    });
-                }
-                lg.RecalculateBounds();
+                saved = PrefabUtility.SaveAsPrefabAsset(inst, Generated + name + ".prefab");
+                if (!saved) throw new IOException("Failed to save prefab " + name);
             }
-
-            string outPrefab = Generated + name + ".prefab";
-            var saved = PrefabUtility.SaveAsPrefabAsset(inst, outPrefab);
-            Object.DestroyImmediate(inst);
+            finally { Object.DestroyImmediate(inst); }
 
             // Fail-loud self-check: guarantee every saved LOD level holds valid in-prefab MeshRenderers (never {fileID: 0}!)
             var savedLg = saved ? saved.GetComponent<LODGroup>() : null;
+            if (catalogProp && (!savedLg || savedLg.lodCount != 3 || !saved.GetComponent<BoxCollider>()))
+                throw new InvalidDataException("Incomplete catalog prefab: " + name);
             if (savedLg != null)
             {
                 var savedLods = savedLg.GetLODs();
@@ -1497,7 +1335,7 @@ namespace ScrapBreaker
             var metalTex = ConfigurePaletteMap("metallic_smooth", false);
             var emissiveTex = ConfigurePaletteMap("emission", true);
 
-            // Custom IndustrialPropPBR for 16,462 scrap props: brushed steel/matte grain, rain-dew sheen, per-prop weathering, Fresnel rim & GPU instancing!
+            // Shared by pooled views and instanced far-field meshes, including ordinary T5 armor wings.
             litPaletteMat = LoadOrCreateMaterial(SharedGenerated + "ColdNightLit.mat", "ScrapBreaker/IndustrialPropPBR");
             litPaletteMat.SetTexture("_BaseMap", albedoTex);
             litPaletteMat.SetTexture("_MetallicGlossMap", metalTex);

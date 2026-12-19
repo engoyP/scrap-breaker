@@ -15,15 +15,21 @@ namespace ScrapBreaker.Phase3
         T6_TitanPlaza = 6
     }
 
-    // 260m x 260m single-scene 4x4 chunk grid (65m per chunk) per GDD §8.
+    // 390m x 390m single-scene 6x6 chunk grid (65m per chunk).
     // Visual culling is decoupled from logic state: hidden chunks preserve inventory, drops, hardness, and timers.
     public static class WorldChunkGrid
     {
-        public const float WorldHalfSize = 130f;
-        public const float WorldSize = 260f;
+        public const float LegacyWorldHalfSize = 130f;
+        public const float LegacyWorldSize = 260f;
+        public const int LegacyGridDim = 4;
+        public const int LegacyTotalChunks = 16;
+
+        public const float WorldHalfSize = 195f;
+        public const float WorldSize = 390f;
         public const float ChunkSize = 65f;
-        public const int GridDim = 4;
-        public const int TotalChunks = 16;
+        public const int GridDim = 6;
+        public const int TotalChunks = 36;
+        public const ulong AllChunksMask = (1UL << 36) - 1UL;
 
         public static int GetChunkCoords(Vec3 pos, out int cx, out int cz)
         {
@@ -40,12 +46,27 @@ namespace ScrapBreaker.Phase3
             return GetChunkCoords(pos, out cx, out cz);
         }
 
-        // Returns 16-bit mask of active visual chunks (player chunk + all 8 neighbors = up to 9 chunks). Zero GC!
-        public static int ComputeActiveChunkMask(Vec3 focusPos)
+        public static int GetLegacy260ChunkCoords(Vec3 pos, out int cx, out int cz)
+        {
+            cx = (int)Math.Floor((pos.x + LegacyWorldHalfSize) / ChunkSize);
+            cz = (int)Math.Floor((pos.z + LegacyWorldHalfSize) / ChunkSize);
+            if (cx < 0) cx = 0; else if (cx >= LegacyGridDim) cx = LegacyGridDim - 1;
+            if (cz < 0) cz = 0; else if (cz >= LegacyGridDim) cz = LegacyGridDim - 1;
+            return cz * LegacyGridDim + cx;
+        }
+
+        public static int GetLegacy260ChunkIndex(Vec3 pos)
+        {
+            int cx, cz;
+            return GetLegacy260ChunkCoords(pos, out cx, out cz);
+        }
+
+        // Returns 36-bit mask of active visual chunks (player chunk + all 8 neighbors = up to 9 chunks). Zero GC!
+        public static ulong ComputeActiveChunkMask(Vec3 focusPos)
         {
             int cx, cz;
             GetChunkCoords(focusPos, out cx, out cz);
-            int mask = 0;
+            ulong mask = 0UL;
             for (int dz = -1; dz <= 1; dz++)
             {
                 int nz = cz + dz;
@@ -54,16 +75,16 @@ namespace ScrapBreaker.Phase3
                 {
                     int nx = cx + dx;
                     if (nx < 0 || nx >= GridDim) continue;
-                    mask |= 1 << (nz * GridDim + nx);
+                    mask |= 1UL << (nz * GridDim + nx);
                 }
             }
             return mask;
         }
 
-        public static bool IsChunkActive(int activeMask, int chunkIndex)
+        public static bool IsChunkActive(ulong activeMask, int chunkIndex)
         {
             if (chunkIndex < 0 || chunkIndex >= TotalChunks) return false;
-            return (activeMask & (1 << chunkIndex)) != 0;
+            return (activeMask & (1UL << chunkIndex)) != 0UL;
         }
 
         // Deterministic zone classification for HUD badges & layered dynamic BGM transitions
@@ -120,7 +141,7 @@ namespace ScrapBreaker.Phase3
         public int pickupKind;        // 0=Metal, 1=Circuit, 2=RareGold
         public int paidMask;
         public int titanGroup = -1;   // -1=normal, 0..3=Titan 4 groups, 4=Titan Core
-        public int chunkIndex;        // 0..15
+        public int chunkIndex;        // 0..35
         public bool isLocked;
         public bool isTitanPart;
         public bool isTitanCore;

@@ -23,48 +23,55 @@ namespace ScrapBreaker.Phase3
         public float moveSpeed;
         public float boostMultiplier;
         public float turnSpeed;
-        public int ramHardnessLevel;   // Trike plow=1, Mech crush=2, Skiff=0
+        public int ramHardnessLevel;   // Trike plow=2, Mech crush=3, Skiff=4
         public int maxDrillLevel;      // Mech mounted drill capped at Lv.6 per GDD §5
-        public float vacuumRadius;     // Mech magnetic吸盘 / Skiff 14m magnetic wake
+        public float vacuumRadius;     // Trike 6m / Mech 13m / Skiff 22m magnetic wake
         public bool supportsCompression;
         public bool isHover;
     }
 
     public static class VehicleCatalog
     {
+        public static readonly int[][] LegacyCargoCapacities =
+        {
+            new[] { 80, 160, 280 },
+            new[] { 240, 450, 750 },
+            new[] { 400, 800, 1500 }
+        };
+
         public static readonly VehicleSpec[] Specs =
         {
             new VehicleSpec
             {
                 kind = VehicleKind.DumpTrike, vehicleId = 1,
                 name = "工业三轮斗车", modelName = "Vehicle_DumpTrike",
-                price = 3200,
-                cargoCapacities = new[] { 80, 160, 280 },
-                cargoUpgradePrices = new long[] { 0, 4500, 16000 },
-                moveSpeed = 12.5f, boostMultiplier = 1.45f, turnSpeed = 95f,
-                ramHardnessLevel = 1, maxDrillLevel = 0, vacuumRadius = 0f,
+                price = 1600,
+                cargoCapacities = new[] { 90, 220, 460 },
+                cargoUpgradePrices = new long[] { 0, 1400, 4800 },
+                moveSpeed = 16.5f, boostMultiplier = 1.50f, turnSpeed = 105f,
+                ramHardnessLevel = 2, maxDrillLevel = 0, vacuumRadius = 6.0f,
                 supportsCompression = false, isHover = false
             },
             new VehicleSpec
             {
                 kind = VehicleKind.CrawlerMech, vehicleId = 2,
                 name = "履带重型工程机甲", modelName = "Vehicle_CrawlerMech",
-                price = 45000,
-                cargoCapacities = new[] { 240, 450, 750 },
-                cargoUpgradePrices = new long[] { 0, 28000, 95000 },
-                moveSpeed = 8.8f, boostMultiplier = 1.35f, turnSpeed = 72f,
-                ramHardnessLevel = 2, maxDrillLevel = 6, vacuumRadius = 8.5f,
+                price = 22000,
+                cargoCapacities = new[] { 260, 600, 1200 },
+                cargoUpgradePrices = new long[] { 0, 9000, 28000 },
+                moveSpeed = 13.0f, boostMultiplier = 1.45f, turnSpeed = 82f,
+                ramHardnessLevel = 3, maxDrillLevel = 6, vacuumRadius = 13.0f,
                 supportsCompression = true, isHover = false
             },
             new VehicleSpec
             {
                 kind = VehicleKind.HoverSkiff, vehicleId = 3,
                 name = "磁悬浮回收快艇", modelName = "Vehicle_HoverSkiff",
-                price = 320000,
-                cargoCapacities = new[] { 400, 800, 1500 },
-                cargoUpgradePrices = new long[] { 0, 105000, 320000 },
-                moveSpeed = 22.0f, boostMultiplier = 1.55f, turnSpeed = 110f,
-                ramHardnessLevel = 0, maxDrillLevel = 0, vacuumRadius = 14.0f,
+                price = 145000,
+                cargoCapacities = new[] { 480, 1150, 2400 },
+                cargoUpgradePrices = new long[] { 0, 36000, 105000 },
+                moveSpeed = 28.0f, boostMultiplier = 1.60f, turnSpeed = 122f,
+                ramHardnessLevel = 4, maxDrillLevel = 0, vacuumRadius = 22.0f,
                 supportsCompression = false, isHover = true
             }
         };
@@ -84,7 +91,7 @@ namespace ScrapBreaker.Phase3
         public Vec3 garageSlotPos;
         public bool unloadLock;
         public bool recallLocked;    // Prevents vacuum/unload during atomic recall
-        public BatchInventory cargo = new BatchInventory(80);
+        public BatchInventory cargo = new BatchInventory(90);
 
         public VehicleSpec Spec { get { return VehicleCatalog.Get(kind); } }
 

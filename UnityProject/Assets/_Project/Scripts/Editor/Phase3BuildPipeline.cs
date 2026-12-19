@@ -10,7 +10,7 @@ namespace ScrapBreaker
 {
     public static class Phase3BuildPipeline
     {
-        const string Phase3ScenePath = "Assets/_Project/Scenes/Phase3_World.unity";
+        const string Phase3ScenePath = Phase3SceneBuilder.ScenePath;
         const string IconAssetPath = "Assets/_Project/Art/Textures/AppIcon_ScrapBreaker.png";
         const string AppVersion = "1.1.0";
 
@@ -44,13 +44,17 @@ namespace ScrapBreaker
             string projectRoot = Directory.GetParent(Application.dataPath).FullName;
             string repoRoot = Directory.GetParent(projectRoot).FullName;
             string editorDll = Path.Combine(projectRoot, "Library", "ScriptAssemblies", "Assembly-CSharp-Editor.dll");
-            string sceneBuilderCs = Path.Combine(projectRoot, "Assets", "_Project", "Scripts", "Editor", "Phase3SceneBuilder.cs");
-            string runtimeBootCs = Path.Combine(projectRoot, "Assets", "_Project", "Scripts", "Phase3", "Runtime", "Phase3RuntimeBootstrap.cs");
+            string runtimeDll = Path.Combine(projectRoot, "Library", "ScriptAssemblies", "Assembly-CSharp.dll");
             if (!Application.isBatchMode && File.Exists(editorDll))
             {
-                DateTime dllUtc = File.GetLastWriteTimeUtc(editorDll).AddSeconds(2);
-                if ((File.Exists(sceneBuilderCs) && File.GetLastWriteTimeUtc(sceneBuilderCs) > dllUtc) ||
-                    (File.Exists(runtimeBootCs) && File.GetLastWriteTimeUtc(runtimeBootCs) > dllUtc))
+                bool Stale(string dll, string relativePath)
+                {
+                    var source = Path.Combine(projectRoot, "Assets", "_Project", "Scripts", relativePath);
+                    return !File.Exists(dll) || !File.Exists(source) ||
+                        File.GetLastWriteTimeUtc(source) > File.GetLastWriteTimeUtc(dll).AddSeconds(2);
+                }
+                if (Stale(editorDll, "Editor/Phase3SceneBuilder.cs") || Stale(editorDll, "Editor/Phase3Validation.cs") ||
+                    Stale(runtimeDll, "Phase3/Core/Phase3WorldCatalog.cs") || Stale(runtimeDll, "Phase3/Runtime/Phase3RuntimeBootstrap.cs"))
                 {
                     AssetDatabase.Refresh();
                     EditorUtility.DisplayDialog("检测到最新代码", "已触发 Unity 编译最新脚本，请等右下角转圈消失后再点击一次打包，以确保打包的是最新版本！", "好的");
@@ -59,11 +63,13 @@ namespace ScrapBreaker
             }
 
             // Rebuild latest Phase 3 world so the shipped app always matches the latest layout & shaders.
-            Phase3SceneBuilder.BuildPhase3World();
+            if (!Phase3SceneBuilder.TryBuildPhase3World()) return;
             string sceneFullPath = Path.Combine(projectRoot, Phase3ScenePath);
             if (!File.Exists(sceneFullPath))
                 throw new FileNotFoundException("Missing Phase 3 scene: " + sceneFullPath);
 
+            // Reject stale scenes or broken prefab slots before replacing an existing player build.
+            Phase3Validation.Validate();
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(Phase3ScenePath, true) };
 
             PlayerSettings.companyName = "ScrapBreakerStudio";

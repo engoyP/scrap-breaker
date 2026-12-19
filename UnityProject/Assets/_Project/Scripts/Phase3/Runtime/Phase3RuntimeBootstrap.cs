@@ -21,6 +21,9 @@ namespace ScrapBreaker.Phase3
         public Transform[] partTransforms;
         public Transform[] vehicleTransforms;
         public GameObject[] toolModelPrefabs;
+        public GameObject[] scrapPrefabs;
+        public GameObject[] titanPrefabs;
+        public Material scrapMaterial;
         public GameObject droneModelPrefab;
         public GameObject c4ModelPrefab;
         public GameObject compressedOrbPrefab;
@@ -51,11 +54,13 @@ namespace ScrapBreaker.Phase3
         {
             public float[] secondary = new float[8];
             public float heat, sprint, relay, primary;
+            public double playSeconds; // Optional on older saves. Menu and cinematic time are excluded.
             public bool hot, sprintArmed;
             public int gadget;
             public bool Valid()
             {
-                if (secondary == null || secondary.Length != 8 || gadget < 0 || gadget > 3 ||
+                if (!(playSeconds >= 0 && playSeconds < long.MaxValue) ||
+                    secondary == null || secondary.Length != 8 || gadget < 0 || gadget > 3 ||
                     !(heat >= 0 && heat <= 1 && sprint >= 0 && sprint <= 15 && relay >= 0 && relay <= 10 && primary >= 0 && primary <= 2)) return false;
                 for (int i = 0; i < 8; i++)
                     if (!(secondary[i] >= 0 && secondary[i] <= Phase3Catalog.Tools[i].secondaryCooldown)) return false;
@@ -75,12 +80,16 @@ namespace ScrapBreaker.Phase3
         Phase2AtomicSaveStorage disk;
         bool ready, readOnly, dirty, urgent, manual, shop, paused, draft, suppressFire;
         bool titleOpen = true, hasExistingSave, confirmNew, migratedExpandedSave;
+        bool victoryCutscenePlayed;
+        Phase3VictoryCutscene victoryFilm;
+        Text replayVictory;
         int migratedOldPartCount;
         Vector3 playCameraPosition;
         Quaternion playCameraRotation;
         float playFov, guideUntil;
-        float due, retry, now, bannerEnd, nextSound, scanEnd, nextHum, nextPip;
-        int driving = -1, nearest = -1, activeMask = -1, cleared, armorLeft;
+        float due, retry, now, bannerEnd, nextSound, scanEnd, nextHum, nextPip, nextFallSound, nextSellSound;
+        int driving = -1, nearest = -1, cleared, armorLeft;
+        ulong activeMask;
         Vector3 spawn;
         readonly Vec3[] garages = new Vec3[3];
         readonly float[] garageHeadings = new float[3];
@@ -98,7 +107,7 @@ namespace ScrapBreaker.Phase3
         AudioSource sawAudio, pickupAudio, comboAudio;
         WorldZone zone;
         int aim = -1, pickupCombo;
-        float aimRange, recoil, charge, speed, pitch, look, elapsed, hover, nextRam;
+        float aimRange, recoil, charge, speed, pitch, look, elapsed, hover, nextRam, skiffPulseCd, vehPitch, vehRoll;
         float trauma, shakeClock, pickupComboUntil;
         double hitStopUntil;
         float preHitStopScale = 1f;
@@ -124,8 +133,25 @@ namespace ScrapBreaker.Phase3
         bool AtHub => Vec3.SqrDistance(state.playerPos,Hub) <= 64f;
         static Vec3 V(Vector3 a) => new Vec3(a.x,a.y,a.z);
         static Vector3 U(Vec3 a) => new Vector3(a.x,a.y,a.z);
-        static bool Inside(Vec3 a) => Vec3.IsFinite(a) && Mathf.Abs(a.x) < 129.8f &&
-            Mathf.Abs(a.z) < 129.8f && a.y > -13.5f && a.y < 39;
+        static bool Inside(Vec3 a) => Vec3.IsFinite(a) && Mathf.Abs(a.x) < 194.8f &&
+            Mathf.Abs(a.z) < 194.8f && a.y > -13.5f && a.y < 39;
+
+        [NonSerialized] Phase3PropPlacement[] catalogPlacements;
+        Phase3PropPlacement[] CatalogPlacements
+        {
+            get { EnsureCatalogTemplate(); return catalogPlacements; }
+        }
+
+        public void EnsureCatalogTemplate()
+        {
+            if (authoredTemplate == null) authoredTemplate = new List<Phase3PartState>();
+            if (authoredTemplate.Count == 0 || catalogPlacements == null || catalogPlacements.Length != authoredTemplate.Count)
+            {
+                var catalog = Phase3WorldCatalog.BuildCatalog();
+                if (authoredTemplate.Count == 0) authoredTemplate = catalog.template;
+                catalogPlacements = catalog.placements;
+            }
+        }
         static void Active(GameObject obj, bool value)
         {
             if (obj.activeSelf != value) obj.SetActive(value);
@@ -134,6 +160,7 @@ namespace ScrapBreaker.Phase3
         // No scene mutation. Editor validation and a real new game follow the same path.
         public Phase3SaveSnapshot CreateFreshSnapshot()
         {
+            EnsureCatalogTemplate();
             // A second run can start while the camera is mounted on a vehicle far from the hub.
             var fresh = new Phase3SaveSnapshot { playerPos = V(ready ? spawn : player.Position) };
             if (ready) fresh.runSeed = initialSeed;
@@ -171,6 +198,7 @@ namespace ScrapBreaker.Phase3
 
         public bool ValidateSnapshot(Phase3SaveSnapshot s)
         {
+            EnsureCatalogTemplate();
             if (s == null || s.layoutVersion != 1 || s.vehicles == null || s.vehicles.Count != 3 ||
                 s.economy == null || s.economy.startingGrant != 0 || s.perks == null ||
                 s.perks.seed != s.runSeed || s.runSeed < 0 || s.runSeed > 1000000000) return false;
@@ -212,15 +240,20 @@ namespace ScrapBreaker.Phase3
 
         Phase3SaveSnapshot Read(string json)
         {
+            EnsureCatalogTemplate();
             migratedExpandedSave = false;
             migratedOldPartCount = 0;
             var s = JsonUtility.FromJson<Phase3SaveSnapshot>(json);
             bool expanded = false;
             int oldCount = 0;
-            if (s != null && s.parts != null && s.parts.Count > 0 && s.parts.Count < authoredTemplate.Count)
+            if (s != null)
             {
-                oldCount = s.parts.Count;
-                expanded = s.TryExpandFromPrefix(authoredTemplate);
+                if (s.parts != null && s.parts.Count > 0 && s.parts.Count < authoredTemplate.Count)
+                {
+                    oldCount = s.parts.Count;
+                    expanded = s.TryExpandFromPrefix(authoredTemplate);
+                }
+                s.UpgradeLegacyCapacities();
             }
             if (!ValidateSnapshot(s)) return null;
             var timers = new Timers();
@@ -436,15 +469,40 @@ namespace ScrapBreaker.Phase3
             if (manual) FlushSync(true);
             else if (dirty && !writing && Time.unscaledTime >= retry && (urgent || Time.unscaledTime >= due)) Flush(false);
             manual = false;
+            // The flyover uses the same instanced skyline, even while gameplay is suspended.
+            if (farField != null) farField.Render(scrapMaterial);
         }
         void OnApplicationPause(bool value) { if (value && !quitSaved) FlushSync(); }
         void OnApplicationQuit() { if (!quitSaved) FlushSync(); }
 
         void Start()
         {
+            // A legacy scene still has thousands of Part_* children and no pooled prefab slots.
+            // Bail out before opening the save file or trying to migrate against a stale layout.
+            if (chunkRoots == null || chunkRoots.Length != WorldChunkGrid.TotalChunks ||
+                scrapPrefabs == null || scrapPrefabs.Length != Phase3WorldCatalog.ScrapPrefabCount ||
+                titanPrefabs == null || titanPrefabs.Length != Phase3WorldCatalog.TitanPrefabCount ||
+                !scrapMaterial || !scrapMaterial.enableInstancing)
+            {
+                Debug.LogError("场景资源未更新。请执行 Scrap Breaker / Build Phase 3 World (390m)，再执行 Validate Phase 3。", this);
+                enabled = false;
+                return;
+            }
+            for (int k = 0; k < scrapPrefabs.Length + titanPrefabs.Length; k++)
+            {
+                var prefab = k < scrapPrefabs.Length ? scrapPrefabs[k] : titanPrefabs[k - scrapPrefabs.Length];
+                var group = prefab ? prefab.GetComponent<LODGroup>() : null;
+                if (group && group.lodCount == 3 && prefab.GetComponent<BoxCollider>()) continue;
+                Debug.LogError("缺少碰撞盒或 LOD2，请重新生成 Phase 3 场景并验证预制体。槽位 " + k, this);
+                enabled = false;
+                return;
+            }
+            EnsureCatalogTemplate();
             spawn = player.Position;
             unloadDeck = unloadPlatformTransform.GetComponent<BoxCollider>();
             eye = player.view;
+            if (eye) eye.farClipPlane = 720f;
+            RenderSettings.fogDensity = 0.00115f;
             head = eye.transform;
             var initial = CreateFreshSnapshot();
             if (!ValidateSnapshot(initial))
@@ -487,11 +545,6 @@ namespace ScrapBreaker.Phase3
                     Debug.LogWarning("Phase 3 只读试玩，保留主档和备份。 " + ex.Message);
                 }
             }
-            for (int i = 0; i < authoredTemplate.Count; i++)
-            {
-                hitIndex.Add(partTransforms[i],i);
-                byId.Add(authoredTemplate[i].id,i);
-            }
             for (int i = 0; i < toolViews.Length; i++)
             {
                 toolViews[i] = Instantiate(toolModelPrefabs[i],head,false);
@@ -510,21 +563,64 @@ namespace ScrapBreaker.Phase3
 
         void ApplyWorld()
         {
+            // A completed save remains replayable, including after returning to the title.
+            victoryCutscenePlayed = state.victory;
             cleared = 0;
+            Array.Clear(droneYaw, 0, droneYaw.Length);
+            Array.Clear(droneLift, 0, droneLift.Length);
+            Array.Clear(droneSpacing, 0, droneSpacing.Length);
+            Array.Clear(droneAssistActive, 0, droneAssistActive.Length);
+            fallingParts.Clear();
+            Array.Clear(isFalling, 0, isFalling.Length);
+            jiggleCount = 0;
+            Array.Clear(isJiggling, 0, isJiggling.Length);
+            closeChanges.Clear();
+            nextChanges.Clear();
+            farChanges.Clear();
+            for (int i = 0; i < state.parts.Count; i++)
+            {
+                if (!isTitanSlot[i] && (shown[i] & Visible) != 0)
+                {
+                    ReleasePooledView(i, false);
+                    visibleCount--;
+                }
+                if (!isTitanSlot[i]) shown[i] = 0;
+            }
+            if (farField != null) farField.ClearAll();
+
             grid.Build(state.parts);
             titanParts.Clear();
             for (int i = 0; i < state.parts.Count; i++)
             {
                 var p = state.parts[i];
                 p.displayName = authoredTemplate[i].displayName;
-                partTransforms[i].position = U(p.position);
-                if (p.isTitanCore || p.isTitanPart) titanParts.Add(p);
+                if (isTitanSlot[i])
+                {
+                    if (partTransforms[i]) partTransforms[i].position = U(p.position);
+                    titanParts.Add(p);
+                }
                 statusList.Track(i,p);
                 if (p.hp <= 0) cleared++;
             }
             // Titan12System searches its bound list on each damage batch.
             state.titan.Bind(titanParts);
             armorLeft = state.titan.TotalRemainingArmorParts;
+
+            // Load-time gravity sanity sweep (only drops truly midair saved props with gap > 0.35m)
+            Phase3StackSolver.ComputeLoadTimeDrops(state.parts, CatalogPlacements, grid, solverDrops);
+            for (int k = 0; k < solverDrops.Count; k++)
+            {
+                var d = solverDrops[k];
+                int idx = d.partIndex;
+                var part = state.parts[idx];
+                if (part == null || part.hp <= 0f || part.isTitanPart || part.isTitanCore) continue;
+                float targetY = Mathf.Min(part.position.y, d.targetY);
+                if (part.position.y - targetY <= 0.35f) continue;
+                isFalling[idx] = true;
+                activeFallTargets[idx] = targetY;
+                fallingParts.Add(new FallSlot { partIdx = idx, targetY = targetY, velocity = 0f });
+            }
+
             for (int i = 0; i < 3; i++)
             {
                 var car = state.vehicles[i];
@@ -537,22 +633,27 @@ namespace ScrapBreaker.Phase3
             }
             Vector3 start = U(state.playerPos);
             UpdateChunks(state.playerPos,true);
-            Physics.SyncTransforms();
-            if (migratedExpandedSave)
+            if (farField != null)
             {
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < state.parts.Count; i++)
                 {
-                    var car = state.vehicles[i];
-                    if (!car.owned) continue;
-                    var rot = Quaternion.Euler(0,car.yawDegrees,0);
-                    if (Obstructed(i,U(car.position),rot))
-                    {
-                        car.RecallToGarage();
-                        vehicleTransforms[i].SetPositionAndRotation(U(car.position),Quaternion.Euler(0,car.yawDegrees,0));
-                    }
+                    if (!isTitanSlot[i] && state.parts[i].hp > 0f && (shown[i] & Visible) == 0)
+                        farField.Add(i, partPrefabKind[i], PartMatrix(i));
                 }
-                Physics.SyncTransforms();
             }
+            Physics.SyncTransforms();
+            for (int i = 0; i < 3; i++)
+            {
+                var car = state.vehicles[i];
+                if (!car.owned) continue;
+                var rot = Quaternion.Euler(0,car.yawDegrees,0);
+                if (Obstructed(i,U(car.position),rot))
+                {
+                    car.RecallToGarage();
+                    vehicleTransforms[i].SetPositionAndRotation(U(car.position),Quaternion.Euler(0,car.yawDegrees,0));
+                }
+            }
+            Physics.SyncTransforms();
             if (!Inside(state.playerPos) || !SafeFoot(start,out start))
             {
                 start = spawn;
@@ -685,14 +786,16 @@ namespace ScrapBreaker.Phase3
             driving = nearest = aim = -1;
             hits.Clear();
             results.Clear();
-            singleDrone.Clear();
-            stepPhase = gait = speed = look = pitch = recoil = charge = elapsed = hover = nextRam = retry = 0;
-            nextSound = nextHum = nextPip = nextPickupText = nextWeakText = nextComboSound = 0;
-            fallingCount = scanCount = pickupCombo = pendingPickup = streak = popupCursor = 0;
+            fallingParts.Clear();
+            jiggleCount = 0;
+            stepPhase = gait = speed = look = pitch = recoil = charge = elapsed = hover = nextRam = skiffPulseCd = vehPitch = vehRoll = retry = 0;
+            nextSound = nextHum = nextPip = nextFallSound = nextSellSound = nextPickupText = nextWeakText = nextComboSound = 0;
+            nextRamSound = nextDrillSound = nextBreakSound = nextDroneSound = nextChillSound = nextBeepSound = 0;
+            scanCount = pickupCombo = pendingPickup = streak = popupCursor = 0;
             scanEnd = pickupComboUntil = comboTime = comboGroup.alpha = 0;
             for (int i = 0; i < popups.Length; i++) popups[i].life = popups[i].group.alpha = 0;
             ClearAllVfx();
-            lastCompleted = lastTool = lastGadget = -1;
+            lastCompleted = lastTool = lastGadget = lastDroneStatusKey = -1;
             EnterGame(true);
         }
 
@@ -703,7 +806,6 @@ namespace ScrapBreaker.Phase3
             speed = 0;
             SetCursor();
             Active(toolViews[state.equippedToolIndex],false);
-            ClearAllVfx();
             playCameraPosition = head.localPosition;
             playCameraRotation = head.localRotation;
             playFov = eye.fieldOfView;
@@ -748,8 +850,10 @@ namespace ScrapBreaker.Phase3
         }
 
         const byte Visible = 1, Solid = 2, Cast = 4;
-        const int StreamBudget = 96;
-        const float CollisionRadius = 48;
+        const int StreamBudget = 128;
+        const float CollisionRadius = 42f;
+        const float LeadRadius = 46f;
+        const int FarFieldBuckets = 9; // 0..7 scrapPrefabs + 8 titanPrefabs[0]
         Phase3PartGrid grid;
         Phase3StatusList statusList;
         readonly List<Phase3PartState> titanParts = new List<Phase3PartState>(13);
@@ -758,11 +862,322 @@ namespace ScrapBreaker.Phase3
         Collider[] partCollider;
         int[] casterStart;
         byte[] shown;
+        byte[] partPrefabKind;
+        float[] partYaw;
+        float[] partScale;
+        bool[] isTitanSlot;
+        bool[] isFalling;
+        float[] activeFallTargets;
+        bool[] isJiggling;
+        PooledScrapView[] activeViewRefs;
+        ScrapViewPool viewPool;
+        Phase3FarFieldRenderer farField;
+        Transform streamedRoot;
         Vec3 streamFocus, ahead;
-        const float LeadRadius = CollisionRadius+4;
         bool prefetch, checkAhead;
         int visibleCount, shadowCount, budgetFrame = -1, budgetLeft;
-        float castRadius;
+        float castRadius, activeViewRadius = 56f;
+
+        sealed class PooledScrapView
+        {
+            public byte kind;
+            public GameObject go;
+            public Transform tr;
+            public BoxCollider col;
+            public MeshRenderer shadowCaster;
+            public bool shadowsOn;
+        }
+
+        sealed class ScrapViewPool
+        {
+            readonly Stack<PooledScrapView>[] buckets = new Stack<PooledScrapView>[FarFieldBuckets];
+            readonly GameObject[] prefabs = new GameObject[FarFieldBuckets];
+            readonly Material scrapMat;
+            readonly Transform parent;
+            readonly List<MeshRenderer> scratch = new List<MeshRenderer>(8);
+
+            public ScrapViewPool(Transform parent, GameObject[] scrapPrefabs, GameObject[] titanPrefabs, Material scrapMat, int[] kindCounts)
+            {
+                this.parent = parent;
+                this.scrapMat = scrapMat;
+                for (int k = 0; k < FarFieldBuckets; k++)
+                {
+                    prefabs[k] = k < 8
+                        ? (scrapPrefabs != null && k < scrapPrefabs.Length ? scrapPrefabs[k] : null)
+                        : (titanPrefabs != null && titanPrefabs.Length > 0 ? titanPrefabs[0] : null);
+                    int warm = kindCounts != null && k < kindCounts.Length ? Mathf.Min(96, kindCounts[k] / 14 + 4) : 16;
+                    buckets[k] = new Stack<PooledScrapView>(Mathf.Max(8, warm));
+                    if (prefabs[k])
+                        for (int w = 0; w < warm; w++)
+                            buckets[k].Push(Create(k));
+                }
+            }
+
+            PooledScrapView Create(int kind)
+            {
+                var go = Instantiate(prefabs[kind], parent, false);
+                var col = go.GetComponent<BoxCollider>();
+                if (!col) col = RuntimeFitBoxCollider(go);
+                col.enabled = false;
+                scratch.Clear();
+                go.GetComponentsInChildren(true, scratch);
+                // M2 bakes one LOD0 caster. Never infer shadow eligibility from a mesh name.
+                MeshRenderer caster = null;
+                for (int i = 0; i < scratch.Count; i++)
+                {
+                    var mr = scratch[i];
+                    if (kind == 8 && scrapMat) mr.sharedMaterial = scrapMat;
+                    if (mr.shadowCastingMode == ShadowCastingMode.Off) continue;
+                    caster = mr;
+                    mr.shadowCastingMode = ShadowCastingMode.Off;
+                }
+                scratch.Clear();
+                go.SetActive(false);
+                return new PooledScrapView
+                {
+                    kind = (byte)kind,
+                    go = go,
+                    tr = go.transform,
+                    col = col,
+                    shadowCaster = caster,
+                    shadowsOn = false
+                };
+            }
+
+            public PooledScrapView Acquire(byte kind)
+            {
+                int k = kind < FarFieldBuckets ? kind : 0;
+                if (buckets[k].Count > 0) return buckets[k].Pop();
+                if (!prefabs[k]) return null;
+                return Create(k);
+            }
+
+            public void Release(PooledScrapView view)
+            {
+                if (view == null) return;
+                if (view.col) view.col.enabled = false;
+                if (view.shadowsOn)
+                {
+                    if (view.shadowCaster) view.shadowCaster.shadowCastingMode = ShadowCastingMode.Off;
+                    view.shadowsOn = false;
+                }
+                if (view.go.activeSelf) view.go.SetActive(false);
+                buckets[view.kind].Push(view);
+            }
+        }
+
+        sealed class Phase3FarFieldRenderer
+        {
+            const int MaxBatch = 1023;
+            sealed class Bucket
+            {
+                public Mesh lod2Mesh;
+                public Matrix4x4 localMatrix;
+                public bool hasLocalOffset;
+                public int[] partIndices;
+                // The arrays submitted to Unity are the dense store. Swap-remove can
+                // cross a 1023-instance boundary without repacking the rest of a kind.
+                public Matrix4x4[][] slices;
+                public int count;
+                public void Store(int slot, Matrix4x4 world)
+                {
+                    slices[slot / MaxBatch][slot % MaxBatch] = hasLocalOffset ? world * localMatrix : world;
+                }
+            }
+
+            readonly Bucket[] buckets = new Bucket[FarFieldBuckets];
+            readonly int[] farSlot;
+            readonly byte[] farBucket;
+            int totalInstancedCount;
+
+            public int TotalInstancedCount { get { return totalInstancedCount; } }
+
+            public Phase3FarFieldRenderer(int partCount, GameObject[] scrapPrefabs, GameObject[] titanPrefabs, int[] kindCounts)
+            {
+                farSlot = new int[partCount];
+                farBucket = new byte[partCount];
+                for (int i = 0; i < partCount; i++) farSlot[i] = -1;
+
+                for (int k = 0; k < FarFieldBuckets; k++)
+                {
+                    GameObject prefab = k < 8
+                        ? (scrapPrefabs != null && k < scrapPrefabs.Length ? scrapPrefabs[k] : null)
+                        : (titanPrefabs != null && titanPrefabs.Length > 0 ? titanPrefabs[0] : null);
+                    int cap = kindCounts != null && k < kindCounts.Length ? Mathf.Max(1, kindCounts[k]) : 1;
+                    int numSlices = (cap + MaxBatch - 1) / MaxBatch;
+                    var slices = new Matrix4x4[numSlices][];
+                    for (int s = 0; s < numSlices; s++)
+                        slices[s] = new Matrix4x4[Math.Min(MaxBatch, cap - s * MaxBatch)];
+                    Mesh lodMesh = ResolveLod2Mesh(prefab, out Matrix4x4 localMat, out bool hasOffset);
+                    buckets[k] = new Bucket
+                    {
+                        lod2Mesh = lodMesh,
+                        localMatrix = localMat,
+                        hasLocalOffset = hasOffset,
+                        partIndices = new int[cap],
+                        slices = slices
+                    };
+                }
+            }
+
+            static Mesh ResolveLod2Mesh(GameObject prefab, out Matrix4x4 localMatrix, out bool hasOffset)
+            {
+                localMatrix = Matrix4x4.identity;
+                hasOffset = false;
+                if (!prefab) return null;
+
+                Transform chosen = null;
+                Mesh mesh = null;
+
+                var lg = prefab.GetComponent<LODGroup>();
+                if (lg != null)
+                {
+                    var lods = lg.GetLODs();
+                    if (lods != null && lods.Length > 0)
+                    {
+                        var rs = lods[lods.Length - 1].renderers;
+                        if (rs != null)
+                        {
+                            for (int i = 0; i < rs.Length; i++)
+                            {
+                                if (!rs[i]) continue;
+                                var mf = rs[i].GetComponent<MeshFilter>();
+                                if (mf && mf.sharedMesh) { chosen = mf.transform; mesh = mf.sharedMesh; break; }
+                            }
+                        }
+                    }
+                }
+                if (!mesh)
+                {
+                    var filters = prefab.GetComponentsInChildren<MeshFilter>(true);
+                    for (int i = 0; i < filters.Length; i++)
+                    {
+                        if (filters[i].sharedMesh && filters[i].gameObject.name.EndsWith("_LOD2", StringComparison.Ordinal))
+                        { chosen = filters[i].transform; mesh = filters[i].sharedMesh; break; }
+                    }
+                    if (!mesh)
+                    {
+                        for (int i = 0; i < filters.Length; i++)
+                        {
+                            if (filters[i].sharedMesh && filters[i].gameObject.name.EndsWith("_LOD1", StringComparison.Ordinal))
+                            { chosen = filters[i].transform; mesh = filters[i].sharedMesh; break; }
+                        }
+                    }
+                    if (!mesh && filters.Length > 0 && filters[0].sharedMesh)
+                    { chosen = filters[0].transform; mesh = filters[0].sharedMesh; }
+                }
+                if (chosen && chosen != prefab.transform)
+                {
+                    localMatrix = prefab.transform.worldToLocalMatrix * chosen.localToWorldMatrix;
+                    hasOffset = localMatrix != Matrix4x4.identity;
+                }
+                return mesh;
+            }
+
+            public void ClearAll()
+            {
+                for (int k = 0; k < FarFieldBuckets; k++) buckets[k].count = 0;
+                for (int i = 0; i < farSlot.Length; i++) farSlot[i] = -1;
+                totalInstancedCount = 0;
+            }
+
+            public void Add(int partIdx, byte kind, Matrix4x4 worldMatrix)
+            {
+                if (farSlot[partIdx] >= 0) { UpdateTransform(partIdx, worldMatrix); return; }
+                byte bk = kind < FarFieldBuckets ? kind : (byte)0;
+                var b = buckets[bk];
+                if (b.count >= b.partIndices.Length) throw new InvalidOperationException("Invalid catalog bucket capacity.");
+                int slot = b.count++;
+                b.partIndices[slot] = partIdx;
+                b.Store(slot, worldMatrix);
+                farSlot[partIdx] = slot;
+                farBucket[partIdx] = bk;
+                totalInstancedCount++;
+            }
+
+            public void Remove(int partIdx)
+            {
+                int slot = farSlot[partIdx];
+                if (slot < 0) return;
+                var b = buckets[farBucket[partIdx]];
+                int last = --b.count;
+                if (slot != last)
+                {
+                    int moved = b.partIndices[last];
+                    b.partIndices[slot] = moved;
+                    b.slices[slot / MaxBatch][slot % MaxBatch] = b.slices[last / MaxBatch][last % MaxBatch];
+                    farSlot[moved] = slot;
+                }
+                farSlot[partIdx] = -1;
+                totalInstancedCount--;
+            }
+
+            public void UpdateTransform(int partIdx, Matrix4x4 worldMatrix)
+            {
+                int slot = farSlot[partIdx];
+                if (slot < 0) return;
+                var b = buckets[farBucket[partIdx]];
+                b.Store(slot, worldMatrix);
+            }
+
+            public void Render(Material mat)
+            {
+                if (!mat) return;
+                for (int k = 0; k < FarFieldBuckets; k++)
+                {
+                    var b = buckets[k];
+                    if (b.count == 0 || !b.lod2Mesh) continue;
+                    int left = b.count;
+                    int sliceIdx = 0;
+                    while (left > 0)
+                    {
+                        int batch = left > MaxBatch ? MaxBatch : left;
+                        Graphics.DrawMeshInstanced(b.lod2Mesh, 0, mat, b.slices[sliceIdx], batch, null, ShadowCastingMode.Off, true);
+                        left -= batch;
+                        sliceIdx++;
+                    }
+                }
+            }
+        }
+
+        static BoxCollider RuntimeFitBoxCollider(GameObject root)
+        {
+            var box = root.GetComponent<BoxCollider>();
+            if (!box) box = root.AddComponent<BoxCollider>();
+            var filters = root.GetComponentsInChildren<MeshFilter>(true);
+            bool hasBounds = false;
+            Bounds localBounds = new Bounds();
+            Matrix4x4 rootInv = root.transform.worldToLocalMatrix;
+            for (int i = 0; i < filters.Length; i++)
+            {
+                var mesh = filters[i].sharedMesh;
+                if (!mesh) continue;
+                Bounds mb = mesh.bounds;
+                Matrix4x4 toRoot = rootInv * filters[i].transform.localToWorldMatrix;
+                Vector3 min = mb.min, max = mb.max;
+                for (int cx = 0; cx < 2; cx++)
+                for (int cy = 0; cy < 2; cy++)
+                for (int cz = 0; cz < 2; cz++)
+                {
+                    Vector3 p = toRoot.MultiplyPoint3x4(new Vector3(cx == 0 ? min.x : max.x, cy == 0 ? min.y : max.y, cz == 0 ? min.z : max.z));
+                    if (!hasBounds) { localBounds = new Bounds(p, Vector3.zero); hasBounds = true; }
+                    else localBounds.Encapsulate(p);
+                }
+            }
+            if (hasBounds)
+            {
+                box.center = localBounds.center;
+                box.size = new Vector3(Mathf.Max(0.45f, localBounds.size.x), Mathf.Max(0.45f, localBounds.size.y), Mathf.Max(0.45f, localBounds.size.z));
+            }
+            return box;
+        }
+
+        Matrix4x4 PartMatrix(int i)
+        {
+            var p = state.parts[i];
+            float sc = partScale[i];
+            return Matrix4x4.TRS(U(p.position), Quaternion.Euler(0f, partYaw[i], 0f), new Vector3(sc, sc, sc));
+        }
 
         sealed class StreamQueue
         {
@@ -793,76 +1208,203 @@ namespace ScrapBreaker.Phase3
 
         void InitStreaming()
         {
-            int count = partTransforms.Length;
+            EnsureCatalogTemplate();
+            var placements = CatalogPlacements;
+            int count = authoredTemplate.Count;
+            partTransforms = new Transform[count];
             grid = new Phase3PartGrid(count);
             statusList = new Phase3StatusList(count);
             partCollider = new Collider[count];
-            casterStart = new int[count+1];
+            casterStart = new int[count + 1];
             shown = new byte[count];
+            partPrefabKind = new byte[count];
+            partYaw = new float[count];
+            partScale = new float[count];
+            isTitanSlot = new bool[count];
+            isFalling = new bool[count];
+            activeFallTargets = new float[count];
+            isJiggling = new bool[count];
+            activeViewRefs = new PooledScrapView[count];
             closeChanges = new StreamQueue(count);
             nextChanges = new StreamQueue(count);
             farChanges = new StreamQueue(count);
-            // A root SetActive recursively wakes every active child. Keep authored chunk
-            // membership in the mask, but switch ordinary objects independently at runtime.
-            var streamed = new GameObject("Streamed scrap").transform;
-            streamed.SetParent(transform,false);
+
+            streamedRoot = new GameObject("Streamed scrap").transform;
+            streamedRoot.SetParent(transform, false);
+
+            var kindCounts = new int[FarFieldBuckets];
             for (int i = 0; i < count; i++)
             {
-                var tr = partTransforms[i];
                 var p = authoredTemplate[i];
-                if (!p.isTitanPart && !p.isTitanCore) tr.SetParent(streamed,true);
-                partCollider[i] = tr.GetComponent<BoxCollider>();
-                casterStart[i] = casters.Count;
-                tr.GetComponentsInChildren(true,renderScratch);
-                foreach (var mesh in renderScratch)
-                    if (mesh.shadowCastingMode != ShadowCastingMode.Off) casters.Add(mesh);
-                if (partCollider[i] && partCollider[i].enabled) shown[i] |= Solid;
-                if (casterStart[i] != casters.Count) shown[i] |= Cast;
-                if (tr.gameObject.activeSelf) shown[i] |= Visible;
-                if ((shown[i] & Visible) != 0) visibleCount++;
-                if ((shown[i] & Cast) != 0) shadowCount++;
+                byId[p.id] = i;
+                var pl = placements[i];
+                partPrefabKind[i] = pl.prefabKind;
+                partYaw[i] = pl.yawDeg;
+                partScale[i] = pl.scale > 0.01f ? pl.scale : 1f;
+                bool titan = p.isTitanPart || p.isTitanCore;
+                isTitanSlot[i] = titan;
+                if (titan)
+                {
+                    int ti = Mathf.Clamp(pl.prefabKind - 8, 0, titanPrefabs != null ? titanPrefabs.Length - 1 : 0);
+                    GameObject prefab = titanPrefabs != null && ti < titanPrefabs.Length ? titanPrefabs[ti] : null;
+                    if (prefab)
+                    {
+                        Transform parent = chunkRoots != null && p.chunkIndex >= 0 && p.chunkIndex < chunkRoots.Length && chunkRoots[p.chunkIndex]
+                            ? chunkRoots[p.chunkIndex] : transform;
+                        var go = Instantiate(prefab, U(p.position), Quaternion.Euler(0f, partYaw[i], 0f), parent);
+                        go.transform.localScale = Vector3.one * partScale[i];
+                        partTransforms[i] = go.transform;
+                        hitIndex[go.transform] = i;
+                        var col = go.GetComponent<BoxCollider>();
+                        if (!col) col = RuntimeFitBoxCollider(go);
+                        partCollider[i] = col;
+                        casterStart[i] = casters.Count;
+                        renderScratch.Clear();
+                        go.GetComponentsInChildren(true, renderScratch);
+                        for (int r = 0; r < renderScratch.Count; r++)
+                        {
+                            var mr = renderScratch[r];
+                            if (mr.shadowCastingMode != ShadowCastingMode.Off) casters.Add(mr);
+                        }
+                        if (col && col.enabled) shown[i] |= Solid;
+                        if (casterStart[i] != casters.Count) shown[i] |= Cast;
+                        if (go.activeSelf) shown[i] |= Visible;
+                        if ((shown[i] & Visible) != 0) visibleCount++;
+                        if ((shown[i] & Cast) != 0) shadowCount++;
+                    }
+                    casterStart[i + 1] = casters.Count;
+                }
+                else
+                {
+                    byte bk = pl.prefabKind < FarFieldBuckets ? pl.prefabKind : (byte)0;
+                    partPrefabKind[i] = bk;
+                    kindCounts[bk]++;
+                    casterStart[i + 1] = casters.Count;
+                }
             }
-            casterStart[count] = casters.Count;
             renderScratch.Clear();
+            viewPool = new ScrapViewPool(streamedRoot, scrapPrefabs, titanPrefabs, scrapMaterial, kindCounts);
+            farField = new Phase3FarFieldRenderer(count, scrapPrefabs, titanPrefabs, kindCounts);
         }
 
-        // Render EVERY alive scrap part across the entire 260m x 260m map simultaneously (zero distance/chunk hiding!).
-        // Performance stays smooth via ultra-light LOD2 (no shadows), near-only dynamic shadows, and near-only colliders.
+        void ReleasePooledView(int i, bool addToFarFieldIfAlive)
+        {
+            var view = activeViewRefs[i];
+            if (view != null)
+            {
+                if (isJiggling[i]) ResetJiggleForPart(i);
+                if (view.shadowsOn) shadowCount--;
+                hitIndex.Remove(view.tr);
+                viewPool.Release(view);
+                activeViewRefs[i] = null;
+                partTransforms[i] = null;
+                partCollider[i] = null;
+            }
+            if (addToFarFieldIfAlive && farField != null && state.parts[i].hp > 0f)
+                farField.Add(i, partPrefabKind[i], PartMatrix(i));
+        }
+
         byte Desired(int i)
         {
             var p = state.parts[i];
-            if (p.hp <= 0) return 0;
-            bool titan = p.isTitanCore || p.isTitanPart;
-            byte bits = Visible;
-            float dx = p.position.x-streamFocus.x, dz = p.position.z-streamFocus.z;
-            float d = dx*dx + dz*dz;
-            if (titan || d <= CollisionRadius*CollisionRadius) bits |= Solid;
-            else if (prefetch && d <= LeadRadius*LeadRadius)
+            if (p.hp <= 0f) return 0;
+            float dx = p.position.x - streamFocus.x, dz = p.position.z - streamFocus.z;
+            float d = dx * dx + dz * dz;
+            if (isTitanSlot[i])
             {
-                float x = p.position.x-ahead.x, z = p.position.z-ahead.z;
-                if (x*x+z*z <= CollisionRadius*CollisionRadius) bits |= Solid;
+                byte tBits = Visible | Solid;
+                if (d <= castRadius * castRadius && casterStart[i] < casterStart[i + 1]) tBits |= Cast;
+                return tBits;
             }
-            if (d <= castRadius*castRadius && casterStart[i] < casterStart[i+1]) bits |= Cast;
+            if (d > activeViewRadius * activeViewRadius && !isFalling[i] && !isJiggling[i])
+                return 0;
+
+            byte bits = Visible;
+            if (d <= CollisionRadius * CollisionRadius) bits |= Solid;
+            else if (prefetch && d <= LeadRadius * LeadRadius)
+            {
+                float x = p.position.x - ahead.x, z = p.position.z - ahead.z;
+                if (x * x + z * z <= CollisionRadius * CollisionRadius) bits |= Solid;
+            }
+            if (d <= castRadius * castRadius) bits |= Cast;
             return bits;
         }
 
         void SetPart(int i, byte bits)
         {
+            if (bits == 0 && !isTitanSlot[i] && farField != null && state.parts[i].hp <= 0f)
+                farField.Remove(i);
             int diff = shown[i] ^ bits;
             if (diff == 0) return;
-            if ((diff & Solid) != 0 && partCollider[i]) partCollider[i].enabled = (bits & Solid) != 0;
-            if ((diff & Cast) != 0)
+
+            if (isTitanSlot[i])
             {
-                bool on = (bits & Cast) != 0;
-                shadowCount += on ? 1 : -1;
-                for (int k = casterStart[i]; k < casterStart[i+1]; k++)
-                    casters[k].shadowCastingMode = on ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                if ((diff & Solid) != 0 && partCollider[i]) partCollider[i].enabled = (bits & Solid) != 0;
+                if ((diff & Cast) != 0)
+                {
+                    bool on = (bits & Cast) != 0;
+                    shadowCount += on ? 1 : -1;
+                    for (int k = casterStart[i]; k < casterStart[i + 1]; k++)
+                        casters[k].shadowCastingMode = on ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                }
+                if ((diff & Visible) != 0)
+                {
+                    bool on = (bits & Visible) != 0;
+                    visibleCount += on ? 1 : -1;
+                    if (partTransforms[i]) Active(partTransforms[i].gameObject, on);
+                }
+                shown[i] = bits;
+                return;
             }
+
             if ((diff & Visible) != 0)
             {
                 bool on = (bits & Visible) != 0;
-                visibleCount += on ? 1 : -1;
-                Active(partTransforms[i].gameObject,on);
+                if (on)
+                {
+                    var view = viewPool.Acquire(partPrefabKind[i]);
+                    if (view == null) return;
+                    if (farField != null) farField.Remove(i);
+                    var p = state.parts[i];
+                    view.tr.SetPositionAndRotation(U(p.position), Quaternion.Euler(0f, partYaw[i], 0f));
+                    view.tr.localScale = Vector3.one * partScale[i];
+                    if (view.col) view.col.enabled = (bits & Solid) != 0;
+                    bool castOn = (bits & Cast) != 0 && view.shadowCaster;
+                    if (castOn)
+                    {
+                        view.shadowCaster.shadowCastingMode = ShadowCastingMode.On;
+                        view.shadowsOn = true;
+                        shadowCount++;
+                    }
+                    Active(view.go, true);
+                    activeViewRefs[i] = view;
+                    partTransforms[i] = view.tr;
+                    partCollider[i] = view.col;
+                    hitIndex[view.tr] = i;
+                    visibleCount++;
+                    shown[i] = (byte)(castOn ? bits : (bits & ~Cast));
+                }
+                else
+                {
+                    visibleCount--;
+                    ReleasePooledView(i, true);
+                    shown[i] = 0;
+                }
+                return;
+            }
+
+            var activeView = activeViewRefs[i];
+            if (activeView == null) { shown[i] = 0; return; }
+            if ((diff & Solid) != 0 && activeView.col) activeView.col.enabled = (bits & Solid) != 0;
+            if ((diff & Cast) != 0)
+            {
+                bool on = (bits & Cast) != 0 && activeView.shadowCaster;
+                if (on != activeView.shadowsOn)
+                {
+                    shadowCount += on ? 1 : -1;
+                    activeView.shadowsOn = on;
+                    activeView.shadowCaster.shadowCastingMode = on ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                }
             }
             shown[i] = bits;
         }
@@ -870,29 +1412,35 @@ namespace ScrapBreaker.Phase3
         static bool Crosses(float near, float far, float radius)
             => near <= radius*radius && far >= radius*radius;
 
-        void QueueChanges(Vec3 old, int changedMask)
+        void QueueChanges(Vec3 old)
         {
-            // Since all alive parts remain visually rendered across the entire 260m map,
-            // movement only needs to update near-field colliders (48m) and dynamic shadows (14-36m)!
             const int size = Phase3PartGrid.GridSize;
             const float step = Phase3PartGrid.CellSize;
-            float halfX = step*.5f + Mathf.Abs(streamFocus.x-old.x)*.5f;
-            float halfZ = step*.5f + Mathf.Abs(streamFocus.z-old.z)*.5f;
-            float x0 = (streamFocus.x+old.x)*.5f + 130f-step*.5f;
-            float z0 = (streamFocus.z+old.z)*.5f + 130f-step*.5f;
-            float maxRing = Mathf.Max(LeadRadius, castRadius);
+            float halfX = step * .5f + Mathf.Abs(streamFocus.x - old.x) * .5f;
+            float halfZ = step * .5f + Mathf.Abs(streamFocus.z - old.z) * .5f;
+            float x0 = (streamFocus.x + old.x) * .5f + WorldChunkGrid.WorldHalfSize - step * .5f;
+            float z0 = (streamFocus.z + old.z) * .5f + WorldChunkGrid.WorldHalfSize - step * .5f;
+            float maxRing = Mathf.Max(activeViewRadius, Mathf.Max(LeadRadius, castRadius));
             float maxRingSq = maxRing * maxRing;
-            for (int cell = 0; cell < grid.cellHead.Length; cell++)
+            // Restrict the swept circles to their bounding cells, including exact edge contacts.
+            int minX = Mathf.Max(0, Mathf.CeilToInt((x0 - halfX - maxRing) / step));
+            int maxX = Mathf.Min(size - 1, Mathf.FloorToInt((x0 + halfX + maxRing) / step));
+            int minZ = Mathf.Max(0, Mathf.CeilToInt((z0 - halfZ - maxRing) / step));
+            int maxZ = Mathf.Min(size - 1, Mathf.FloorToInt((z0 + halfZ + maxRing) / step));
+            for (int cz = minZ; cz <= maxZ; cz++)
+            for (int cx = minX; cx <= maxX; cx++)
             {
-                int first = grid.cellHead[cell];
+                int first = grid.cellHead[cz * size + cx];
                 if (first < 0) continue;
-                float x = Mathf.Abs(cell%size*step-x0), z = Mathf.Abs(cell/size*step-z0);
-                float nx = Mathf.Max(0,x-halfX), nz = Mathf.Max(0,z-halfZ);
-                float near = nx*nx+nz*nz;
+                float x = Mathf.Abs(cx * step - x0), z = Mathf.Abs(cz * step - z0);
+                float nx = Mathf.Max(0, x - halfX), nz = Mathf.Max(0, z - halfZ);
+                float near = nx * nx + nz * nz;
                 if (near > maxRingSq) continue;
-                float far = (x+halfX)*(x+halfX)+(z+halfZ)*(z+halfZ);
-                if (!Crosses(near,far,castRadius) && !Crosses(near,far,CollisionRadius) &&
-                    !(checkAhead && near <= LeadRadius*LeadRadius && far >= CollisionRadius*CollisionRadius)) continue;
+                float far = (x + halfX) * (x + halfX) + (z + halfZ) * (z + halfZ);
+                if (!Crosses(near, far, activeViewRadius) &&
+                    !Crosses(near, far, castRadius) &&
+                    !Crosses(near, far, CollisionRadius) &&
+                    !(checkAhead && near <= LeadRadius * LeadRadius && far >= CollisionRadius * CollisionRadius)) continue;
                 for (int i = first; i >= 0; i = grid.partNext[i])
                 {
                     byte target = Desired(i);
@@ -900,9 +1448,13 @@ namespace ScrapBreaker.Phase3
                     if ((target & Solid) != 0 && (shown[i] & Solid) == 0)
                     {
                         Vec3 a = state.parts[i].position;
-                        float dx = a.x-streamFocus.x, dz = a.z-streamFocus.z;
-                        if (dx*dx+dz*dz <= CollisionRadius*CollisionRadius) closeChanges.Add(i);
+                        float dx = a.x - streamFocus.x, dz = a.z - streamFocus.z;
+                        if (dx * dx + dz * dz <= CollisionRadius * CollisionRadius) closeChanges.Add(i);
                         else nextChanges.Add(i);
+                    }
+                    else if ((target & Visible) != 0 && (shown[i] & Visible) == 0)
+                    {
+                        nextChanges.Add(i);
                     }
                     else farChanges.Add(i);
                 }
@@ -911,45 +1463,52 @@ namespace ScrapBreaker.Phase3
 
         int SwitchCost(int index, int diff)
         {
-            return ((diff & Visible) != 0 ? 1 : 0) + ((diff & Solid) != 0 ? 1 : 0) +
-                ((diff & Cast) != 0 ? casterStart[index+1]-casterStart[index] : 0);
+            int castCost = 0;
+            if ((diff & Cast) != 0)
+                castCost = isTitanSlot[index] ? (casterStart[index + 1] - casterStart[index]) : 1;
+            return ((diff & Visible) != 0 ? 1 : 0) + ((diff & Solid) != 0 ? 1 : 0) + castCost;
         }
 
         void UpdateChunks(Vec3 focus, bool immediate = false)
         {
-            int frameBudget = driving >= 0 ? 160 : StreamBudget;
+            int frameBudget = driving >= 0 ? 220 : StreamBudget;
             if (budgetFrame != Time.frameCount) { budgetFrame = Time.frameCount; budgetLeft = frameBudget; }
-            // Keep all 16 chunk roots visually active so every single scrap pile & Titan part on the 260m map renders at once!
-            const int allChunksMask = 65535;
-            int changed = activeMask != allChunksMask ? allChunksMask : 0;
-            if (changed != 0)
+            ulong changed = activeMask != WorldChunkGrid.AllChunksMask ? WorldChunkGrid.AllChunksMask : 0UL;
+            if (changed != 0UL)
             {
-                for (int i = 0; i < 16; i++)
-                    Active(chunkRoots[i].gameObject, true);
-                activeMask = allChunksMask;
+                if (chunkRoots != null)
+                {
+                    for (int i = 0; i < WorldChunkGrid.TotalChunks && i < chunkRoots.Length; i++)
+                        if (chunkRoots[i]) Active(chunkRoots[i].gameObject, true);
+                }
+                activeMask = WorldChunkGrid.AllChunksMask;
             }
             zone = WorldChunkGrid.GetZoneAt(focus);
             Vec3 old = streamFocus;
             streamFocus = focus;
             checkAhead = prefetch;
             prefetch = false;
-            if (immediate || Mathf.Abs(old.x-focus.x) > 8 || Mathf.Abs(old.z-focus.z) > 8)
+            if (immediate || Mathf.Abs(old.x - focus.x) > 8f || Mathf.Abs(old.z - focus.z) > 8f)
             {
                 closeChanges.Clear();
                 nextChanges.Clear();
                 farChanges.Clear();
-                for (int i = 0; i < shown.Length; i++) SetPart(i,Desired(i));
+                for (int i = 0; i < shown.Length; i++) SetPart(i, Desired(i));
                 budgetLeft = frameBudget;
                 return;
             }
-            // During a fast boost, spend spare slots on next frame's leading edge only.
-            // Check the old edge once more when stopping, so no extra colliders remain.
-            float vx = focus.x-old.x, vz = focus.z-old.z;
-            prefetch = vx*vx+vz*vz > 1.25f*1.25f;
+            float vx = focus.x - old.x, vz = focus.z - old.z;
+            // Predict 120 ms of travel, capped by the 4 m lead band. Even a boosted
+            // skiff travels less than 1.25 m per frame at 60 Hz.
+            float travel = Mathf.Sqrt(vx * vx + vz * vz);
+            prefetch = travel > .001f;
             checkAhead |= prefetch;
-            ahead = new Vec3(focus.x+vx,focus.y,focus.z+vz);
-            if (checkAhead || changed != 0 || vx != 0 || vz != 0) QueueChanges(old,changed);
-            // Re-evaluate on dequeue: a reversal or destruction invalidates stale requests.
+            if (prefetch)
+            {
+                float lead = Mathf.Min((LeadRadius - CollisionRadius) / travel, .12f / Mathf.Max(.001f, Time.deltaTime));
+                ahead = new Vec3(focus.x + vx * lead, focus.y, focus.z + vz * lead);
+            }
+            if (checkAhead || changed != 0UL || vx != 0f || vz != 0f) QueueChanges(old);
             while (budgetLeft > 0)
             {
                 int i = closeChanges.Pop();
@@ -959,21 +1518,50 @@ namespace ScrapBreaker.Phase3
                 byte target = Desired(i);
                 int diff = target ^ shown[i];
                 if (diff == 0) continue;
-                int cost = SwitchCost(i,diff);
+                int cost = SwitchCost(i, diff);
                 if (cost > budgetLeft && budgetLeft < frameBudget)
                 {
-                    if ((target & Solid) != 0) closeChanges.Add(i); else farChanges.Add(i);
+                    if ((target & Solid) != 0) closeChanges.Add(i);
+                    else if ((target & Visible) != 0) nextChanges.Add(i);
+                    else farChanges.Add(i);
                     break;
                 }
-                SetPart(i,target);
+                SetPart(i, target);
                 budgetLeft -= cost;
             }
+        }
+
+        void BeginVictory()
+        {
+            paused = false;
+            Active(pausePanel, false);
+            victoryCutscenePlayed = true;
+            ResetImpact();
+            SawSound(false);
+            ClearAllVfx();
+            charge = 0;
+            victoryFilm.Begin(toolViews[state.equippedToolIndex], cleared, clock.playSeconds);
+        }
+
+        void EndVictory()
+        {
+            victoryFilm.Stop();
+            SetCursor(); // Also suppresses the skip/continue click until both triggers are up.
+            if (!isActiveAndEnabled) return;
+            if (Perks.pendingCount > 0) UpdateDraft();
+            RefreshHUD();
         }
 
         void Update()
         {
             if (!ready) return;
             now = Time.unscaledTime;
+            if (victoryFilm.Playing)
+            {
+                UpdateMusic(Time.unscaledDeltaTime);
+                if (victoryFilm.Tick(Time.unscaledDeltaTime)) EndVictory();
+                return;
+            }
             MonitorFrames();
             TickHitStop();
             if (titleOpen)
@@ -1008,7 +1596,7 @@ namespace ScrapBreaker.Phase3
             else if (dt > 0) Simulate(dt);
 
             UpdateMusic(Time.unscaledDeltaTime);
-            if (titleOpen) return;
+            if (titleOpen || victoryFilm.Playing) return;
             TickTrauma(Time.unscaledDeltaTime);
             if (!shop && !draft && !paused) TickFeedback(Time.unscaledDeltaTime);
             RefreshHUD();
@@ -1017,10 +1605,12 @@ namespace ScrapBreaker.Phase3
         void Simulate(float dt)
         {
             elapsed += dt;
+            clock.playSeconds += Time.unscaledDeltaTime;
             recalled = false;
             if (suppressFire && !Input.GetMouseButton(0) && !Input.GetMouseButton(1)) suppressFire = false;
             if ((clock.sprint > 0 && clock.sprint <= dt) || (clock.relay > 0 && clock.relay <= dt)) Changed();
             clock.primary = Mathf.Max(0,clock.primary-dt);
+            skiffPulseCd = Mathf.Max(0f, skiffPulseCd - dt);
             clock.sprint = Mathf.Max(0,clock.sprint-dt);
             clock.relay = Mathf.Max(0,clock.relay-dt);
             for (int i = 0; i < 8; i++)
@@ -1038,6 +1628,7 @@ namespace ScrapBreaker.Phase3
             TickTools(dt);
             TickStatus(dt);
             TickFallingParts(dt);
+            TickHitJiggles(dt);
             long beforeDelivery = Money.wallet;
             TickDrones(dt);
             CollectAndSell();
@@ -1045,9 +1636,13 @@ namespace ScrapBreaker.Phase3
             long paid = Money.wallet - beforeDelivery;
             if (paid > 0) FloatText(new Vector2(-796,-392),"+$" + paid.ToString("N0"),Gold);
             Perks.EvaluateMilestones(Money.soldRawCount > 0, (float)cleared/state.parts.Count);
-            UpdateDraft();
+            // Finish the damage/delivery batch before capturing the camera and run totals.
+            // A milestone on this same frame stays queued until the film releases input.
+            bool finale = state.titan.coreDestroyed && !victoryCutscenePlayed;
+            if (!finale) UpdateDraft();
             SyncViews();
             TickEffects(dt);
+            if (finale) BeginVictory();
         }
 
         // Ground queries deliberately ignore loose scrap, player, parts and vehicle roofs.
@@ -1119,7 +1714,8 @@ namespace ScrapBreaker.Phase3
             if (nearest < 0 || !Input.GetKeyDown(KeyCode.E)) return;
             if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)) { LoadBed(nearest); return; }
             driving = nearest;
-            speed = look = pitch = charge = 0;
+            speed = look = pitch = charge = vehPitch = vehRoll = hover = 0;
+            ClearAllVfx();
             player.Board(vehicleTransforms[driving]);
             head.localPosition = mounts[driving];
             state.playerPos = Ride.position;
@@ -1154,8 +1750,10 @@ namespace ScrapBreaker.Phase3
             if (FindExit(driving,out Vector3 destination))
             {
                 player.Place(destination,Ride.yawDegrees);
+                vehicleTransforms[driving].SetPositionAndRotation(U(Ride.position), Quaternion.Euler(0f, Ride.yawDegrees, 0f));
+                ClearAllVfx();
                 state.playerPos = V(destination);
-                speed = 0;
+                speed = vehPitch = vehRoll = hover = 0;
                 driving = -1;
                 Equip(state.equippedToolIndex);
                 suppressFire = true;
@@ -1192,7 +1790,13 @@ namespace ScrapBreaker.Phase3
             if (Obstructed(index,U(garages[index]),Quaternion.identity)) { Banner("泊位被占用 · 请先清空车位"); return; }
             car.RecallToGarage();
             vehicleTransforms[index].SetPositionAndRotation(U(car.position),Quaternion.identity);
-            if (index == driving) { state.playerPos = car.position; speed = look = pitch = 0; }
+            if (index == driving)
+            {
+                state.playerPos = car.position;
+                speed = look = pitch = vehPitch = vehRoll = hover = 0;
+                head.localRotation = Quaternion.identity;
+                ClearAllVfx();
+            }
             UpdateChunks(state.playerPos,true);
             recalled = true;
             Changed(true);
@@ -1212,111 +1816,211 @@ namespace ScrapBreaker.Phase3
                 Banner(n > 0 ? "完成压缩  ×" + n : "车斗中没有松散零件");
                 if (n > 0) { Changed(); Sound(sfxBlackHoleCollapse); }
             }
+            float previousSpeed = speed;
             float accel = Input.GetAxisRaw("Vertical");
-            float limit = spec.moveSpeed * (Input.GetKey(KeyCode.LeftShift) ? spec.boostMultiplier : 1);
-            speed = Mathf.MoveTowards(speed,Input.GetKey(KeyCode.Space) ? 0 : accel*limit,
-                dt*(Input.GetKey(KeyCode.Space) ? 55 : 22));
-            float yaw = Mathf.Repeat(car.yawDegrees + Input.GetAxisRaw("Horizontal")*spec.turnSpeed*dt,360);
-            look = Mathf.Clamp(look + Input.GetAxisRaw("Mouse X")*2,-100,100);
-            pitch = Mathf.Clamp(pitch - Input.GetAxisRaw("Mouse Y")*2,-65,78);
-            head.localRotation = Quaternion.Euler(pitch,look,0);
-            var rotation = Quaternion.Euler(0,yaw,0);
+            float turnInput = Input.GetAxisRaw("Horizontal");
+            float limit = spec.moveSpeed * (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? spec.boostMultiplier : 1f);
+            speed = Mathf.MoveTowards(speed, Input.GetKey(KeyCode.Space) ? 0f : accel * limit,
+                dt * (Input.GetKey(KeyCode.Space) ? 55f : 26f));
+            float yaw = Mathf.Repeat(car.yawDegrees + turnInput * spec.turnSpeed * dt, 360f);
+            look = Mathf.Clamp(look + Input.GetAxisRaw("Mouse X") * 2f, -100f, 100f);
+            pitch = Mathf.Clamp(pitch - Input.GetAxisRaw("Mouse Y") * 2f, -65f, 78f);
+            head.localRotation = Quaternion.Euler(pitch, look, 0f);
+            var rotation = Quaternion.Euler(0f, yaw, 0f);
             Vector3 pos = U(car.position);
-            int steps = Mathf.Max(1,Mathf.CeilToInt(Mathf.Abs(speed)*dt/.45f));
+            const float driveWallLimit = WorldChunkGrid.WorldHalfSize - 3f; // 192f
+            int steps = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(speed) * dt / .45f));
             for (int k = 0; k < steps; k++)
             {
-                Vector3 next = pos + rotation * Vector3.forward * (speed*dt/steps);
-                if (Mathf.Abs(next.x) > 127 || Mathf.Abs(next.z) > 127 ||
-                    !Ground(next,1.05f,2.5f,out Vector3 floor)) { speed = 0; break; }
-                next.y = floor.y + (spec.isHover ? .65f : 0);
-                if (Obstructed(driving,next,rotation)) { speed = 0; break; }
+                Vector3 next = pos + rotation * Vector3.forward * (speed * dt / steps);
+                if (Mathf.Abs(next.x) > driveWallLimit || Mathf.Abs(next.z) > driveWallLimit ||
+                    !Ground(next, 1.05f, 2.5f, out Vector3 floor)) { speed = 0f; break; }
+                next.y = floor.y + (spec.isHover ? .65f : 0f);
+                if (Obstructed(driving, next, rotation)) { speed = 0f; break; }
                 pos = next;
                 car.yawDegrees = yaw;
             }
-            MarkMovement(V(pos),car.yawDegrees);
-            hover = spec.isHover ? .07f*Mathf.Sin(elapsed*2.7f) : 0;
-            root.SetPositionAndRotation(pos + Vector3.up*hover,Quaternion.Euler(0,car.yawDegrees,0));
+            MarkMovement(V(pos), car.yawDegrees);
+            hover = spec.isHover ? .08f * Mathf.Sin(elapsed * 2.9f) : 0f;
+            float speedRatio = Mathf.Clamp01(Mathf.Abs(speed) / Mathf.Max(1f, spec.moveSpeed));
+            // Lean into a change of speed, then settle at cruise and when pushing against a wall.
+            float acceleration = Mathf.Clamp((speed - previousSpeed) / Mathf.Max(.001f, dt * 26f), -1f, 1f);
+            float pitchTarget = impactEnabled ? -acceleration * (spec.isHover ? 3.4f : 2.1f) : 0f;
+            float rollTarget = impactEnabled ? -turnInput * speedRatio * (spec.isHover ? 6f : 3f) : 0f;
+            float suspension = 1f - Mathf.Exp(-7f * dt);
+            vehPitch = Mathf.Lerp(vehPitch, pitchTarget, suspension);
+            vehRoll = Mathf.Lerp(vehRoll, rollTarget, suspension);
+            root.SetPositionAndRotation(pos + Vector3.up * hover, Quaternion.Euler(vehPitch, car.yawDegrees, vehRoll));
             state.playerPos = car.position = V(pos);
 
-            if (accel > 0 && spec.ramHardnessLevel > 0 && elapsed >= nextRam)
+            if (accel > 0f && !Input.GetKey(KeyCode.Space) && speed >= 0f && spec.ramHardnessLevel > 0 && elapsed >= nextRam)
             {
-                nextRam = elapsed+.4f;
+                float baseRam = driving == 0 ? 140f : driving == 1 ? 650f : 480f;
+                float ramDmg = baseRam * (Perks.picked[3] ? 2f : 1f);
                 hits.Clear();
-                Area(pos + root.forward*(Hull[driving].z+.45f),Hull[driving].x+1.25f,
-                    (driving == 0 ? 55 : 260)*(Perks.picked[3] ? 2 : 1));
-                if (hits.Count > 0) Resolve(spec.ramHardnessLevel,DamageType.Blunt,DamageSourceKind.VehicleAttachment,1000);
+                Vector3 nose = pos + Quaternion.Euler(0, car.yawDegrees, 0) * Vector3.forward * (Hull[driving].z + .45f);
+                Area(nose, Hull[driving].x + 1.25f, ramDmg);
+                // An empty road must not spend the cooldown immediately before impact.
+                if (hits.Count > 0 && Resolve(spec.ramHardnessLevel, DamageType.Blunt, DamageSourceKind.VehicleAttachment, ramDmg * 2.5f))
+                {
+                    nextRam = elapsed + (driving == 1 ? .25f : .28f);
+                    EmitSparksEx(nose + Vector3.up * .55f, energy[2], 8, Vector3.up, 2f, 6f, .045f, .095f, .11f, .25f);
+                    AddTrauma(.09f + speedRatio * .08f);
+                    if (now >= nextRamSound && now >= nextDrillSound)
+                    {
+                        nextRamSound = now + .12f;
+                        Sound(sfxBreakerHit, .46f);
+                    }
+                }
+                else if (hits.Count > 0) nextRam = elapsed + .08f;
             }
+
+            // HoverSkiff Right-Click: 12m Magnetic Pulse Shockwave (2.5s CD, 520 Lv.4 blunt dmg + pulls loose drops)
+            if (driving == 2 && Input.GetMouseButtonDown(1) && !suppressFire && skiffPulseCd <= 0f)
+            {
+                skiffPulseCd = 2.5f * Perks.CooldownMultiplier;
+                float pulseDmg = 520f * Perks.DamageMultiplier;
+                hits.Clear();
+                Area(pos, 12f, pulseDmg);
+                Resolve(spec.ramHardnessLevel, DamageType.Blunt, DamageSourceKind.VehicleAttachment, pulseDmg * 2f);
+                float pullR = spec.vacuumRadius;
+                float pullRSqr = pullR * pullR;
+                for (int i = 0; i < state.groundPiles.Count; i++)
+                {
+                    var pile = state.groundPiles[i];
+                    if (Vec3.SqrDistance(pile.position, state.playerPos) <= pullRSqr)
+                    {
+                        pile.position = V(Vector3.MoveTowards(U(pile.position), pos + Vector3.up * .35f, 10f));
+                        Changed();
+                    }
+                }
+                StartRing(0, pos, new Color(0.22f, 2.8f, 4.2f, 1f), 0.6f, 12f, 0.28f, 0.48f, 0.35f);
+                StartRing(1, pos, new Color(1.8f, 3.6f, 4.4f, 1f), 0.3f, 8.5f, 0.16f, 0.36f, 0.65f);
+                EmitBurstOrbs(pos + Vector3.up * 0.4f, new Color(0.35f, 2.6f, 4.2f, 1f), 18, 3.0f, 8.5f, .18f, .44f, .22f, .48f, 1.4f);
+                FlashImpact(pos + Vector3.up * 0.8f, new Color(0.2f, 0.85f, 1f), 12f, 20f, 0.32f);
+                Sound(sfxBreakerSlam, .72f);
+                AddTrauma(.35f);
+            }
+        }
+
+        readonly bool[] droneAssistActive = new bool[Phase3Catalog.MaxDrones];
+        readonly float[] droneYaw = new float[Phase3Catalog.MaxDrones];
+        readonly float[] droneLift = new float[Phase3Catalog.MaxDrones];
+        readonly float[] droneSpacing = new float[Phase3Catalog.MaxDrones];
+        readonly Vec3[] escortTargets = new Vec3[Phase3Catalog.MaxDrones];
+        readonly Vector3[] dronePrevious = new Vector3[Phase3Catalog.MaxDrones];
+        readonly Transform[] thrusters = new Transform[Phase3Catalog.MaxDrones];
+        readonly int[] tetherIds = new int[Phase3Catalog.MaxDrones];
+        readonly Vector3[] tetherEnds = new Vector3[Phase3Catalog.MaxDrones];
+        Vector3 assistEnd;
+
+        // Phase3DroneService sorts the fleet to arbitrate pickups. Its idle branch
+        // simply snaps to these escort anchors when they are within one cruise step.
+        // Recheck every drone before moving any: a just-collected last pile can
+        // leave an empty field and a loaded drone waiting for its return timer.
+        bool TryFollowEmptyEscort(float dt)
+        {
+            if (state.groundPiles.Count != 0) return false;
+            float step = Phase3DroneService.GetCruiseSpeed(state.drones.Count, Perks.picked[6]) * .7f * dt;
+            Vec3 origin = state.playerPos;
+            for (int i = 0; i < state.drones.Count; i++)
+            {
+                var d = state.drones[i];
+                if (d.phase != DronePhase.Idle || d.targetPileId != 0 || d.sweepWaitSeconds != 0f ||
+                    d.cargo.TotalRawCount != 0) return false;
+                var target = new Vec3(origin.x + (d.droneId % 2 == 0 ? 1.8f : -1.8f), origin.y + 2.2f, origin.z - 1.2f);
+                if (Vec3.Distance(d.position, target) > step) return false;
+                escortTargets[i] = target;
+            }
+            for (int i = 0; i < state.drones.Count; i++) state.drones[i].position = escortTargets[i];
+            return true;
         }
 
         void TickDrones(float dt)
         {
-            // TickDrones in Phase 2 owns a different ledger. Keep its collection order and
-            // travel limits, and settle returning cargo directly into this world's ledger.
-            float step = HaulerDroneService.DroneCruiseSpeed * dt * (Perks.picked[6] ? 1.25f : 1);
-            for (int i = 0; i < state.drones.Count; i++)
+            int count = state.drones.Count;
+            if (count == 0) return;
+            Array.Clear(droneAssistActive, 0, count);
+
+            for (int i = 0; i < count; i++) dronePrevious[i] = U(state.drones[i].position);
+            int delivered = TryFollowEmptyEscort(dt) ? 0 : Phase3DroneService.TickDrones(
+                state.drones, dt, state.playerPos, Hub, state.groundPiles, Money, 0, Perks.picked[6]);
+            bool changed = false;
+            for (int i = 0; i < count; i++)
             {
                 var d = state.drones[i];
-                Vec3 goal = state.playerPos;
-                bool returning = d.phase == DronePhase.Returning;
-                if (returning)
-                {
-                    goal = Hub;
-                    d.returnRemainingSeconds = Mathf.Max(0,d.returnRemainingSeconds-dt);
-                    Changed();
-                    if (d.returnRemainingSeconds == 0)
-                    {
-                        d.position = goal;
-                        int amount = Money.SellInventory(d.cargo);
-                        d.phase = DronePhase.Idle;
-                        d.targetPileId = 0;
-                        if (amount > 0)
-                        {
-                            if (Perks.picked[2]) clock.relay = 10;
-                            Sound(sfxDroneDeliver);
-                            Changed(true);
-                        }
-                        continue;
-                    }
-                }
-                else
-                {
-                    goal.x += i%2 == 0 ? -1.9f : 1.9f;
-                    goal.y += 2.3f + .5f*(i/2);
-                    goal.z -= 1.5f + 1.4f*(i/2);
-                    if (d.targetPileId > 0)
-                        for (int j = 0; j < state.groundPiles.Count; j++)
-                        {
-                            var pile = state.groundPiles[j];
-                            if (pile.pileId == d.targetPileId) { goal = pile.position; break; }
-                        }
-                }
-                var next = V(Vector3.MoveTowards(U(d.position),U(goal),step));
-                if (Vec3.SqrDistance(next,d.position) > .000001f) Changed();
-                d.position = next;
+                Vector3 move = U(d.position) - dronePrevious[i];
+                if (move.sqrMagnitude > 0 || d.phase != DronePhase.Idle) changed = true;
+                if (move.x * move.x + move.z * move.z > .000001f)
+                    droneYaw[i] = Mathf.MoveTowardsAngle(droneYaw[i], Mathf.Atan2(move.x, move.z) * Mathf.Rad2Deg, dt * 420f);
             }
-            if (state.drones.Count > 0 && elapsed > nextHum)
+            if (delivered > 0)
             {
-                Sound(sfxDroneHum,.21f);
-                nextHum = elapsed + 6;
+                if (Perks.picked[2]) clock.relay = 10f;
+                if (now >= nextDroneSound)
+                {
+                    nextDroneSound = now + .18f;
+                    Sound(sfxDroneDeliver, .68f);
+                }
+                Changed(true);
             }
+            else if (changed) Changed();
+
+            if (elapsed >= nextHum)
+            {
+                Sound(sfxDroneHum, .10f);
+                nextHum = elapsed + 10f;
+            }
+            // Autonomous assist keeps its own tool level and DPS. Only the beam
+            // presentation is hidden in the cab, independently of vehicle damage.
+            if (recalled) return;
+            int assisting = 0;
+            const float range = Phase3DroneService.AssistRangeToPlayer;
+            for (int i = 0; i < count; i++)
+            {
+                var d = state.drones[i];
+                if (d.phase != DronePhase.Returning && Vec3.SqrDistance(d.position, state.playerPos) <= range * range)
+                {
+                    droneAssistActive[i] = true;
+                    assisting++;
+                }
+            }
+            if (assisting == 0) return;
+            int index = Phase3DroneService.FindAssistTargetIndex(state.playerPos, aim, Money.highestToolLevel, state.parts, grid);
+            if (index >= 0)
+            {
+                var part = state.parts[index];
+                float damage = Phase3DroneService.ComputeAssistDps(assisting, Money.highestToolLevel, Perks.picked[6]) * dt;
+                hits.Clear();
+                Add(part, damage, true);
+                if (Resolve(Money.highestToolLevel, DamageType.Cut, DamageSourceKind.ToolNormal, damage * 2f,
+                    fromDrone: true) && part.hp > 0)
+                {
+                    // The root is the bottom pivot. Transform the baked center even when its
+                    // collider is temporarily disabled at the edge of the collision ring.
+                    var box = partCollider[index] as BoxCollider;
+                    assistEnd = box ? box.transform.TransformPoint(box.center) : U(part.position) + Vector3.up * .65f;
+                    return;
+                }
+            }
+            Array.Clear(droneAssistActive, 0, count);
         }
 
-        readonly List<HaulerDroneState> singleDrone = new List<HaulerDroneState>(1);
         void CollectAndSell()
         {
             var car = Ride;
             if (state.groundPiles.Count > 0)
             {
                 float radius = Money.MagnetRadius * Perks.PickupRadiusMultiplier;
-                bool suction = !recalled && car != null && !car.recallLocked &&
-                    (car.Spec.isHover || (car.Spec.supportsCompression && Input.GetMouseButton(1) && !suppressFire));
+                bool suction = !recalled && car != null && !car.recallLocked;
+                bool boostPull = suction && (car.Spec.isHover || (Input.GetMouseButton(1) && !suppressFire));
                 // Soft outer magnetic pull halo: draws nearby collectible nuggets visibly into the bag/vehicle before snapping in!
                 var targetInv = car == null ? Money.bag : (suction ? car.cargo : null);
                 if (targetInv != null && targetInv.FreeSlots > 0)
                 {
-                    float pullOuter = Mathf.Max(4.8f, (car == null ? radius : car.Spec.vacuumRadius) * 1.75f);
+                    float pullOuter = Mathf.Max(4.8f, (car == null ? radius : car.Spec.vacuumRadius) * (boostPull ? 1.75f : 1.45f));
                     float pullSqr = pullOuter * pullOuter;
-                    float pullStep = Mathf.Min(1f, Time.deltaTime) * 16f;
+                    float pullStep = Mathf.Min(1f, Time.deltaTime) * (boostPull ? 18f : 14f);
                     Vector3 pullGoal = U(state.playerPos) + Vector3.up * .35f;
                     for (int i = 0; i < state.groundPiles.Count; i++)
                     {
@@ -1325,23 +2029,16 @@ namespace ScrapBreaker.Phase3
                         pile.position = V(Vector3.MoveTowards(U(pile.position), pullGoal, pullStep));
                     }
                 }
-                int picked = HaulerDroneService.RunSameFrameCollection(state.playerPos,radius,car == null ? Money.bag : null,
-                    suction,state.playerPos,car != null ? car.Spec.vacuumRadius : 0,car?.cargo,
-                    null,state.groundPiles,Hub,ref state.nextBatchId,out int walked,out int driven,out _);
-                // Validated, ascending drone IDs. A single reusable slot avoids delegate sort allocations.
-                for (int i = 0; i < state.drones.Count; i++)
-                {
-                    if (state.drones[i].phase == DronePhase.Returning) continue;
-                    singleDrone.Clear();
-                    singleDrone.Add(state.drones[i]);
-                    picked += HaulerDroneService.RunSameFrameCollection(state.playerPos,0,null,false,state.playerPos,0,null,
-                        singleDrone,state.groundPiles,Hub,ref state.nextBatchId,out _,out _,out _);
-                }
+                int picked = Phase3DroneService.RunSameFrameCollection(
+                    state.playerPos, radius, car == null ? Money.bag : null,
+                    suction, state.playerPos, car != null ? car.Spec.vacuumRadius : 0f, car?.cargo,
+                    state.drones, state.groundPiles, Hub, Perks.picked[6],
+                    ref state.nextBatchId, out int walked, out int driven, out _);
                 if (picked > 0) Changed();
-                if (walked+driven > 0) pendingPickup += walked+driven;
-                if (walked+driven > 0 && elapsed > nextPip)
+                if (walked + driven > 0) pendingPickup += walked + driven;
+                if (walked + driven > 0 && elapsed > nextPip)
                 {
-                    nextPip = elapsed+.075f;
+                    nextPip = elapsed + .075f;
                     if ((car?.cargo ?? Money.bag).FreeSlots == 0) Sound(sfxBagFull);
                     else PlayPickupPip();
                 }
@@ -1350,25 +2047,29 @@ namespace ScrapBreaker.Phase3
                 for (int i = 0; i < state.drones.Count; i++)
                 {
                     var d = state.drones[i];
-                    if (d.phase == DronePhase.Seeking) { d.phase = DronePhase.Idle; d.targetPileId = 0; }
+                    if (d.phase == DronePhase.Seeking && d.cargo.TotalRawCount == 0) { d.phase = DronePhase.Idle; d.targetPileId = 0; }
                 }
             if (recalled) return;
             int sold = 0;
             if (car != null)
             {
                 bool locked = car.unloadLock;
-                sold = car.TryHubAutoUnload(ClosestDockPoint(car.position),.02f,1,Mathf.Abs(speed) <= 2,
-                    Mathf.Abs(speed),Money,Perks.oneShotSaleBonusPct);
+                sold = car.TryHubAutoUnload(ClosestDockPoint(car.position), .02f, 1, Mathf.Abs(speed) <= 2,
+                    Mathf.Abs(speed), Money, Perks.oneShotSaleBonusPct);
                 if (locked != car.unloadLock) Changed();
             }
             else if (!AtHub) allowHubSale = true;
             else if ((allowHubSale || Input.GetKeyDown(KeyCode.E)) && Money.bag.TotalRawCount > 0)
-                sold = Money.SellInventory(Money.bag,Perks.oneShotSaleBonusPct);
+                sold = Money.SellInventory(Money.bag, Perks.oneShotSaleBonusPct);
             if (sold <= 0) return;
             Perks.oneShotSaleBonusPct = 0;
             if (Perks.picked[2]) clock.relay = 10;
-            Sound(car != null ? sfxTrikeDump : sfxSellTick);
-            Sound(sfxSellComplete,.65f);
+            if (elapsed >= nextSellSound)
+            {
+                nextSellSound = elapsed + 0.08f;
+                Sound(car != null ? sfxTrikeDump : sfxSellTick);
+                Sound(sfxSellComplete, .65f);
+            }
             Changed(true);
             Banner("交付完成   " + sold + " 件");
         }
@@ -1497,9 +2198,10 @@ namespace ScrapBreaker.Phase3
             sawBuzz = Mathf.MoveTowards(sawBuzz, (saw && cutting && left) ? 1f : 0f, dt * 10f);
             if (driving >= 0)
             {
-                if (recalled || driving != 1) return;
-                if (right) PlayMagnetVortex(End(8.5f), 8.5f);
-                if (!left || clock.primary > 0) return;
+                if (recalled) return;
+                if (right && driving != 2 && (driving == 0 || !left) && Ride.cargo.FreeSlots > 0)
+                    PlayMagnetVortex(End(Ride.Spec.vacuumRadius), Ride.Spec.vacuumRadius);
+                if (driving != 1 || !left || clock.primary > 0) return;
                 clock.primary = .14f;
                 int level = Ride.GetMountedDrillLevel(Money.highestToolLevel);
                 hits.Clear();
@@ -1508,7 +2210,17 @@ namespace ScrapBreaker.Phase3
                 if (Resolve(level,DamageType.Blunt,DamageSourceKind.VehicleAttachment,2000))
                 {
                     PlayVehicleDrillVfx(drillEnd);
-                    Sound(sfxBreakerHit,.42f);
+                    AddTrauma(.085f);
+                    if (now >= nextDrillSound && now >= nextRamSound)
+                    {
+                        nextDrillSound = now + .18f;
+                        Sound(sfxBreakerHit, .39f);
+                    }
+                }
+                else if (Target(8.5f) != null && now >= nextDrillSound)
+                {
+                    nextDrillSound = now + .35f;
+                    Sound(sfxHitBlocked, .42f);
                 }
                 return;
             }
@@ -1522,7 +2234,7 @@ namespace ScrapBreaker.Phase3
 
             if (t == 6 && right)
             {
-                float pullRange = 18 * Perks.SingularityRadiusMultiplier;
+                float pullRange = 22f * Perks.SingularityRadiusMultiplier;
                 PlayMagnetVortex(End(pullRange), pullRange);
                 for (int i = 0; i < state.groundPiles.Count; i++)
                 {
@@ -1539,7 +2251,7 @@ namespace ScrapBreaker.Phase3
                 if (target != null && !valid && elapsed >= nextSound) { Sound(sfxHitBlocked); nextSound = elapsed+.35f; }
                 return;
             }
-            float reach = secondary && t == 3 ? 16 : spec.range;
+            float reach = secondary && t == 3 ? 18f : spec.range;
             target = Target(reach);
             Vector3 point = End(reach);
             bool continuous = spec.continuous && !secondary;
@@ -1556,7 +2268,7 @@ namespace ScrapBreaker.Phase3
             switch (t)
             {
                 case 2:
-                    if (secondary) Area(player.Position,5.5f,amount);
+                    if (secondary) Area(player.Position,6.5f,amount);
                     else if (target != null)
                     {
                         Add(target,directAmount,true,weak);
@@ -1626,7 +2338,7 @@ namespace ScrapBreaker.Phase3
             }
         }
 
-        bool Resolve(int level,DamageType type,DamageSourceKind source,float budget,bool compressed = false,bool deferTitanRefresh = false)
+        bool Resolve(int level,DamageType type,DamageSourceKind source,float budget,bool compressed = false,bool deferTitanRefresh = false,bool fromDrone = false)
         {
             if (hits.Count == 0) return false;
             bool frozen = false, refine = false;
@@ -1642,6 +2354,9 @@ namespace ScrapBreaker.Phase3
                 out bool advanced,out bool unlocked,deferTitanRefresh);
             if (results.Count == 0) return false;
             int broken = 0;
+            int jiggledThisBatch = 0;
+            solverOrigins.Clear();
+            Vector3 jiggleDir = head ? head.forward : Vector3.forward;
             for (int i = 0; i < results.Count; i++)
             {
                 var r = results[i];
@@ -1653,15 +2368,25 @@ namespace ScrapBreaker.Phase3
                     nextWeakText = elapsed+.23f;
                 }
                 if (r.droppedPieces > 0) Drop(r,refine && aim >= 0 && p == state.parts[aim]);
-                if (!r.broke) continue;
+                int index = byId[p.id];
+                if (!r.broke)
+                {
+                    if (!fromDrone && jiggledThisBatch < 4 && type != DamageType.AcidTick)
+                    {
+                        TriggerHitJiggle(index, jiggleDir);
+                        jiggledThisBatch++;
+                    }
+                    continue;
+                }
                 if (r.droppedPieces > 0)
                     FloatAt(aim >= 0 && state.parts[aim] == p ? contact : U(p.position) + Vector3.up,
                         Pieces(r.droppedPieces),Cyan,1);
-                int index = byId[p.id];
                 SetPart(index,0);
                 statusList.Remove(index);
                 broken++;
                 cleared++;
+                if (!p.isTitanPart && !p.isTitanCore)
+                    solverOrigins.Add(p.position);
                 if (p.isTitanPart && !p.isTitanCore) { armorLeft--; Sound(sfxTitanPartDown); }
                 if (p.isTitanCore)
                 {
@@ -1671,26 +2396,40 @@ namespace ScrapBreaker.Phase3
             }
             if (broken > 0)
             {
-                Physics.SyncTransforms();
-                for (int i = 0; i < results.Count; i++)
+                // Stack support is solved against the catalog grid, without a PhysX query.
+                if (solverOrigins.Count > 0)
                 {
-                    var r = results[i];
-                    if (r.broke && !r.part.isTitanPart && !r.part.isTitanCore)
-                        EnqueueUnsupportedAbove(U(r.part.position));
+                    Phase3StackSolver.ComputeUnsupportedDrops(
+                        state.parts, CatalogPlacements, grid, solverOrigins,
+                        isFalling, activeFallTargets, solverDrops);
+                    EnqueueFallDrops(solverDrops);
                 }
                 RegisterBreaks(broken);
-                if (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld)
+                if (!fromDrone && (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld))
                     EmitBreakShatter(contact, state.equippedToolIndex, broken);
-                Sound(sfxBreakBurst);
-                AddTrauma(.38f);
-                HitStop(.032f, .12f);
+                else if (fromDrone && results.Count > 0)
+                    EmitBreakShatter(U(results[0].part.position) + Vector3.up * 0.5f, 5, broken);
+                if (now >= nextBreakSound)
+                {
+                    nextBreakSound = now + .095f;
+                    Sound(sfxBreakBurst, fromDrone ? .50f : .78f);
+                }
+                if (!fromDrone)
+                {
+                    AddTrauma(.38f);
+                    HitStop(.032f, .12f);
+                }
                 if (clock.sprintArmed) { clock.sprint = 15; clock.sprintArmed = false; }
             }
-            else if (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld)
+            else if (!fromDrone && (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld))
             {
                 AddTrauma(.12f);
             }
-            if (frozen && (type == DamageType.Blunt || type == DamageType.Explosive)) Sound(sfxCryoShatter);
+            if (frozen && (type == DamageType.Blunt || type == DamageType.Explosive) && now >= nextChillSound)
+            {
+                nextChillSound = now + .16f;
+                Sound(sfxCryoShatter, .68f);
+            }
             if (advanced) { AddTrauma(.75f); HitStop(.065f, .08f); Banner("下一组泰坦护甲已开放"); }
             if (unlocked) { AddTrauma(.85f); HitStop(.075f, .06f); Sound(sfxTitanCoreUnlock); Banner("核心已暴露 · 仅限手持量子射线左键"); }
             Changed(advanced || unlocked || state.titan.coreDestroyed && broken > 0);
@@ -1758,8 +2497,8 @@ namespace ScrapBreaker.Phase3
                 float ang = pid * 2.399963f; // Golden angle
                 float dist = nuggets == 1 ? 0f : 0.72f + 0.34f * (n % 3);
                 Vec3 pos = p.position;
-                pos.x = Math.Max(-128.5f,Math.Min(128.5f,pos.x + (float)Math.Cos(ang)*dist));
-                pos.z = Math.Max(-128.5f,Math.Min(128.5f,pos.z + (float)Math.Sin(ang)*dist));
+                pos.x = Math.Max(-193.5f,Math.Min(193.5f,pos.x + (float)Math.Cos(ang)*dist));
+                pos.z = Math.Max(-193.5f,Math.Min(193.5f,pos.z + (float)Math.Sin(ang)*dist));
                 var pile = new GroundPile2 { pileId = pid, visualKind = p.pickupKind, position = pos };
                 pile.stock.capacitySlots = Math.Max(share,30);
                 if (refined && n == 0)
@@ -1773,11 +2512,14 @@ namespace ScrapBreaker.Phase3
             }
         }
 
+        readonly Phase3PartState[] c4SplashParts = new Phase3PartState[10];
+        readonly float[] c4SplashDists = new float[10];
+
         void Deploy()
         {
             var g = (Phase2Gadget)clock.gadget;
             if (Money.gadgetCounts[clock.gadget] == 0) { Banner("库存不足 · 在回收站购买补给"); return; }
-            float range = g == Phase2Gadget.CryoSpray || g == Phase2Gadget.AcidBomb ? 8.5f : 12;
+            float range = g == Phase2Gadget.CryoSpray || g == Phase2Gadget.AcidBomb ? 14f : 12f;
             var target = Target(range);
             Vec3 center = V(End(range));
             if (g == Phase2Gadget.C4)
@@ -1793,28 +2535,34 @@ namespace ScrapBreaker.Phase3
             else if (g == Phase2Gadget.BlackHole)
             {
                 if (Ground(U(center),.5f,30,out Vector3 floor)) center = V(floor+Vector3.up*.16f);
-                if (Money.BagCapacity < 15 && !state.vehicles[1].owned && !state.vehicles[2].owned)
-                { Banner("请先扩容背包或购买带吸盘的载具，以便搬运整包零件"); return; }
-                int n = CompressionService.CollapseLoosePiles(state.groundPiles,center,12*Perks.SingularityRadiusMultiplier,
-                    ref state.nextBatchId,ref state.nextPileId);
+                center.x = Mathf.Clamp(center.x, -193.5f, 193.5f);
+                center.z = Mathf.Clamp(center.z, -193.5f, 193.5f);
+                if (Money.BagCapacity * 2 < ScrapBatch.MaxCompressedRaw &&
+                    !state.vehicles[0].owned && !state.vehicles[1].owned && !state.vehicles[2].owned)
+                { Banner("请先扩容背包或购买载具，以便搬运整包零件"); return; }
+                float bhRadius = 20f * Perks.SingularityRadiusMultiplier;
+                int n = CompressionService.CollapseLoosePiles(state.groundPiles, center, bhRadius,
+                    ref state.nextBatchId, ref state.nextPileId);
                 if (n == 0) { Banner("附近没有可压缩的松散零件"); return; }
                 Sound(sfxBlackHolePull);
-                PlayBlackHoleVfx(U(center), 6.5f);
+                PlayBlackHoleVfx(U(center), Mathf.Min(10f, bhRadius * 0.45f));
                 Sound(sfxBlackHoleCollapse);
             }
             else
             {
                 bool acid = g == Phase2Gadget.AcidBomb;
+                float splashRadius = acid ? 8.0f : 7.5f;
+                float splashSqr = splashRadius * splashRadius;
                 int count = 0;
                 // The collider hit may be outside the radius measured from the part pivot.
-                int n = grid.Query(center,acid ? 5 : 4.5f);
+                int n = grid.Query(center, splashRadius);
                 for (int k = -1; k < n; k++)
                 {
                     if (k == -1 && target == null) continue;
                     int index = k == -1 ? aim : grid.matches[k];
                     var p = state.parts[index];
                     if (p.isLocked || p.isTitanCore || p.hp <= 0 ||
-                        (k >= 0 && (p == target || Vec3.SqrDistance(p.position,center) > (acid ? 25 : 20.25f)))) continue;
+                        (k >= 0 && (p == target || Vec3.SqrDistance(p.position, center) > splashSqr))) continue;
                     if (acid) p.status.ApplyAcid(Phase3Catalog.AcidGadgetSourceLevel);
                     else p.status.ApplyCryo();
                     statusList.Track(index,p);
@@ -1822,7 +2570,7 @@ namespace ScrapBreaker.Phase3
                 }
                 if (count == 0) { Banner("范围内没有可作用的部件"); return; }
                 Sound(acid ? sfxAcidSplash : sfxCryoSpray);
-                PlayGadgetSplashVfx(U(center), acid);
+                PlayGadgetSplashVfx(U(center), acid, splashRadius);
             }
             Money.ConsumeGadget(g);
             Changed();
@@ -1847,7 +2595,9 @@ namespace ScrapBreaker.Phase3
                 if (s.cryoRemaining <= 0 && s.acidRemaining <= 0) Changed();
             }
             Resolve(1,DamageType.AcidTick,DamageSourceKind.GadgetAcid,480);
-            bool anyC4Detonated = false;
+            float closestBlastSq = float.PositiveInfinity;
+            Vector3 blastCenter = default;
+            float blastRadius = 0f;
             for (int i = state.activeC4s.Count-1; i >= 0; i--)
             {
                 var c = state.activeC4s[i];
@@ -1855,36 +2605,79 @@ namespace ScrapBreaker.Phase3
                 c.remainingFuse -= dt;
                 if (c.remainingFuse > 0)
                 {
-                    if (Mathf.CeilToInt(before) != Mathf.CeilToInt(c.remainingFuse)) Sound(sfxC4Beep);
+                    if (Mathf.CeilToInt(before) != Mathf.CeilToInt(c.remainingFuse) && now >= nextBeepSound)
+                    {
+                        nextBeepSound = now + .12f;
+                        Sound(sfxC4Beep, .55f);
+                    }
                     continue;
                 }
                 state.activeC4s.RemoveAt(i);
-                anyC4Detonated = true;
                 hits.Clear();
                 Phase3PartState primary = byId.TryGetValue(c.targetPartId,out int index) ? state.parts[index] : null;
-                float blastMult = Perks.picked[0] ? 1.12f : 1f;
-                Add(primary,C4Service.PrimaryDamage*blastMult,true);
-                float range = C4Service.SplashRadius*(Perks.picked[4] ? 1.2f : 1);
-                float first = range*range, second = first;
-                Phase3PartState a = null,b = null;
-                int n = grid.Query(c.fallbackPosition,range,true);
+                const float c4PrimaryDmg = 1600f;
+                const float c4SplashDmg = 950f;
+                const float c4BaseRadius = 8.5f;
+                float blastMult = Perks.picked[0] ? 1.18f : 1f;
+                Add(primary, c4PrimaryDmg * blastMult, true);
+                float range = c4BaseRadius * (Perks.picked[4] ? 1.2f : 1f);
+                float rangeSq = range * range;
+                int splashFound = 0;
+                int n = grid.Query(c.fallbackPosition, range, true);
                 for (int k = 0; k < n; k++)
                 {
                     var p = state.parts[grid.matches[k]];
                     if (p == primary || p.isLocked || p.hp <= 0 || p.EffectiveHardness > c.hardnessCap) continue;
-                    float d = Vec3.SqrDistance(p.position,c.fallbackPosition);
-                    if (d <= first) { second = first; b = a; first = d; a = p; }
-                    else if (d <= second) { second = d; b = p; }
+                    float dSq = Vec3.SqrDistance(p.position, c.fallbackPosition);
+                    if (dSq > rangeSq) continue;
+                    if (splashFound < c4SplashParts.Length)
+                    {
+                        int ins = splashFound++;
+                        while (ins > 0 && c4SplashDists[ins - 1] > dSq)
+                        {
+                            c4SplashDists[ins] = c4SplashDists[ins - 1];
+                            c4SplashParts[ins] = c4SplashParts[ins - 1];
+                            ins--;
+                        }
+                        c4SplashDists[ins] = dSq;
+                        c4SplashParts[ins] = p;
+                    }
+                    else if (dSq < c4SplashDists[c4SplashParts.Length - 1])
+                    {
+                        int ins = c4SplashParts.Length - 1;
+                        while (ins > 0 && c4SplashDists[ins - 1] > dSq)
+                        {
+                            c4SplashDists[ins] = c4SplashDists[ins - 1];
+                            c4SplashParts[ins] = c4SplashParts[ins - 1];
+                            ins--;
+                        }
+                        c4SplashDists[ins] = dSq;
+                        c4SplashParts[ins] = p;
+                    }
                 }
-                Add(a,C4Service.SplashDamage*blastMult);
-                Add(b,C4Service.SplashDamage*blastMult);
-                Resolve(c.hardnessCap,DamageType.Explosive,DamageSourceKind.GadgetExplosive,1800*blastMult,false,true);
-                PlayC4BlastVfx(U(c.fallbackPosition), range);
+                for (int k = 0; k < splashFound; k++)
+                {
+                    float dist = Mathf.Sqrt(c4SplashDists[k]);
+                    float falloff = Mathf.Max(0.45f, 1f - (dist / range) * 0.55f);
+                    Add(c4SplashParts[k], c4SplashDmg * blastMult * falloff);
+                    c4SplashParts[k] = null;
+                }
+                Resolve(c.hardnessCap, DamageType.Explosive, DamageSourceKind.GadgetExplosive, c4PrimaryDmg * 2f * blastMult, false, true);
+                float distanceSq = Vec3.SqrDistance(state.playerPos, c.fallbackPosition);
+                if (distanceSq < closestBlastSq)
+                {
+                    closestBlastSq = distanceSq;
+                    blastCenter = U(c.fallbackPosition);
+                    blastRadius = range;
+                }
+            }
+            if (blastRadius > 0f)
+            {
+                // All charges deal damage. The two pooled rings and the sound cue
+                // represent the nearest explosion when several fuses finish together.
+                PlayC4BlastVfx(blastCenter, blastRadius);
                 AddTrauma(.60f);
                 Sound(sfxC4Explode);
-            }
-            if (anyC4Detonated)
-            {
                 Changed();
                 state.titan.RefreshAfterBatch(out bool advanced,out bool unlocked);
                 if (advanced) Banner("下一组泰坦护甲已开放");
@@ -1947,6 +2740,12 @@ namespace ScrapBreaker.Phase3
         uint fxRng = 0x51A7F00Du;
         AudioSource incoming;
 
+        readonly LineRenderer[] droneAssistBeams = new LineRenderer[Phase3Catalog.MaxDrones];
+        readonly LineRenderer[] droneTetherBeams = new LineRenderer[Phase3Catalog.MaxDrones];
+        readonly LineRenderer[] droneTrails = new LineRenderer[Phase3Catalog.MaxDrones];
+        readonly AudioSource[] sfxPool = new AudioSource[6];
+        int sfxCursor;
+
         void InitEffects()
         {
             int[] warm = {24,16,12,6,4,4};
@@ -1954,6 +2753,14 @@ namespace ScrapBreaker.Phase3
             {
                 pool[i] = new List<Transform>(warm[i]);
                 for (int k = 0; k < warm[i]; k++) CreateProxy(i);
+            }
+            for (int i = 0; i < sfxPool.Length; i++)
+            {
+                var src = gameObject.AddComponent<AudioSource>();
+                src.outputAudioMixerGroup = sfxSource.outputAudioMixerGroup;
+                src.playOnAwake = false;
+                src.spatialBlend = 0f;
+                sfxPool[i] = src;
             }
             sawAudio = gameObject.AddComponent<AudioSource>();
             sawAudio.outputAudioMixerGroup = sfxSource.outputAudioMixerGroup;
@@ -1996,6 +2803,49 @@ namespace ScrapBreaker.Phase3
                 beams[i] = line;
             }
 
+            for (int i = 0; i < Phase3Catalog.MaxDrones; i++)
+            {
+                var assist = new GameObject("FX_DroneAssist_" + i).AddComponent<LineRenderer>();
+                assist.transform.SetParent(transform, false);
+                assist.sharedMaterial = beamMat;
+                assist.useWorldSpace = true;
+                assist.enabled = false;
+                assist.positionCount = 2;
+                assist.numCapVertices = 3;
+                assist.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                assist.receiveShadows = false;
+                assist.startColor = new Color(0.25f, 2.8f, 3.8f, 0.95f);
+                assist.endColor = new Color(3.6f, 2.5f, 0.55f, 0.95f);
+                droneAssistBeams[i] = assist;
+
+                var tether = new GameObject("FX_DroneTether_" + i).AddComponent<LineRenderer>();
+                tether.transform.SetParent(transform, false);
+                tether.sharedMaterial = beamMat;
+                tether.useWorldSpace = true;
+                tether.enabled = false;
+                tether.positionCount = 2;
+                tether.numCapVertices = 2;
+                tether.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                tether.receiveShadows = false;
+                tether.startWidth = 0.032f;
+                tether.endWidth = 0.055f;
+                tether.startColor = new Color(0.28f, 2.4f, 1.9f, 0.78f);
+                tether.endColor = new Color(0.45f, 3.2f, 2.6f, 0.90f);
+                droneTetherBeams[i] = tether;
+
+                var trail = new GameObject("FX_DroneThruster_" + i).AddComponent<LineRenderer>();
+                trail.transform.SetParent(transform, false);
+                trail.sharedMaterial = beamMat;
+                trail.enabled = false;
+                trail.useWorldSpace = true;
+                trail.positionCount = 2;
+                trail.shadowCastingMode = ShadowCastingMode.Off;
+                trail.receiveShadows = false;
+                trail.startColor = new Color(.20f, 1.8f, 2.4f, .64f);
+                trail.endColor = new Color(.14f, .82f, 1.7f, .02f);
+                droneTrails[i] = trail;
+            }
+
             // 2 pooled shadowless dynamic PointLights (zero shadowmap cost, dramatic muzzle & impact PBR illumination!)
             muzzleLight = new GameObject("FX_MuzzleLight").AddComponent<Light>();
             muzzleLight.type = LightType.Point;
@@ -2010,7 +2860,12 @@ namespace ScrapBreaker.Phase3
             impactLight.transform.SetParent(transform, false);
             impactLight.enabled = false;
         }
-        void OnDisable() => ResetImpact();
+        void OnDisable()
+        {
+            if (victoryFilm != null && victoryFilm.Playing) EndVictory();
+            ResetImpact();
+            if (ready) ClearAllVfx();
+        }
         void OnDestroy()
         {
             if (writer != null)
@@ -2020,13 +2875,16 @@ namespace ScrapBreaker.Phase3
             }
             RestoreHitStop();
             RestoreQuality();
+            if (victoryFilm != null) victoryFilm.Dispose();
             if (fallbackBeamMat) Destroy(fallbackBeamMat);
             if (font) Destroy(font);
         }
         void AddTrauma(float amount)
         {
             if (!impactEnabled) return;
-            trauma = Mathf.Clamp01(trauma + Mathf.Max(0f, amount));
+            // A break, a ram and a landing can describe one impact. Keep the
+            // strongest impulse and let repeated hits reinforce it gently.
+            trauma = Mathf.Clamp01(Mathf.Max(trauma, amount) + .16f * Mathf.Min(trauma, amount));
         }
         void ResetImpact()
         {
@@ -2070,108 +2928,268 @@ namespace ScrapBreaker.Phase3
             if (now <= pickupComboUntil) pickupCombo = Mathf.Min(10, pickupCombo + 1);
             else pickupCombo = 0;
             pickupComboUntil = now + .45f;
-            pickupAudio.pitch = 1f + pickupCombo * .052f;
-            pickupAudio.PlayOneShot(sfxPickupPip, .78f);
+            pickupAudio.pitch = 1f + pickupCombo * .026f;
+            pickupAudio.clip = sfxPickupPip;
+            pickupAudio.volume = .65f;
+            pickupAudio.Play();
         }
-        void Sound(AudioClip clip,float volume = 1)
+        float nextRamSound, nextDrillSound, nextBreakSound, nextDroneSound, nextChillSound, nextBeepSound;
+        void Sound(AudioClip clip, float volume = 1f)
         {
-            if (clip) sfxSource.PlayOneShot(clip,volume);
+            if (!clip) return;
+            Sound(clip, volume, UnityEngine.Random.Range(0.96f, 1.05f));
         }
+
+        void Sound(AudioClip clip, float volume, float pitchValue)
+        {
+            if (!clip) return;
+            if (!sfxPool[0]) { sfxSource.PlayOneShot(clip, volume); return; }
+            // One voice per source. PlayOneShot on a round-robin source can still
+            // accumulate unbounded, pitch-shifting tails during multi-part breaks.
+            int slot = sfxCursor;
+            for (int i = 0; i < sfxPool.Length; i++)
+            {
+                int candidate = (sfxCursor + i) % sfxPool.Length;
+                if (!sfxPool[candidate].isPlaying) { slot = candidate; break; }
+                if (sfxPool[candidate].volume < sfxPool[slot].volume) slot = candidate;
+            }
+            var src = sfxPool[slot];
+            if (src.isPlaying && volume < src.volume && volume < .7f) return;
+            sfxCursor = (slot + 1) % sfxPool.Length;
+            src.pitch = Mathf.Clamp(pitchValue, .96f, 1.05f);
+            src.volume = Mathf.Clamp01(volume);
+            src.clip = clip;
+            src.Play();
+        }
+
         void SawSound(bool play)
         {
             if (play && !sawAudio.isPlaying) sawAudio.Play();
             else if (!play && sawAudio.isPlaying) sawAudio.Stop();
         }
+
         struct FallSlot
         {
             public int partIdx;
             public float targetY;
             public float velocity;
         }
-        readonly FallSlot[] fallingParts = new FallSlot[64];
-        int fallingCount;
-        readonly Vector3[] landings = new Vector3[64];
+        readonly List<FallSlot> fallingParts = new List<FallSlot>(256);
+        readonly List<StackDropTarget> solverDrops = new List<StackDropTarget>(256);
+        readonly List<Vec3> solverOrigins = new List<Vec3>(64);
+        readonly List<Vec3> fallLandings = new List<Vec3>(64);
 
-        void EnqueueUnsupportedAbove(Vector3 brokenPos)
+        struct JiggleSlot
         {
-            int count = grid.Query(V(brokenPos),2.4f,true);
-            for (int j = 0; j < count; j++)
+            public int partIdx;
+            public float timer;
+            public float duration;
+            public float baseScale;
+            public float baseYaw;
+            public Vector3 tiltAxis;
+        }
+        readonly JiggleSlot[] jiggleSlots = new JiggleSlot[32];
+        int jiggleCount;
+
+        void TriggerHitJiggle(int partIdx, Vector3 hitDir)
+        {
+            if (!impactEnabled || partIdx < 0 || partIdx >= state.parts.Count || isTitanSlot[partIdx]) return;
+            if (!partTransforms[partIdx] || state.parts[partIdx].hp <= 0f) return;
+            if (isJiggling[partIdx])
             {
-                int i = grid.matches[j];
-                var p = state.parts[i];
-                if (p.hp <= 0 || p.isTitanPart || p.isTitanCore) continue;
-                float dx = p.position.x - brokenPos.x;
-                float dz = p.position.z - brokenPos.z;
-                if (dx * dx + dz * dz > 2.4f * 2.4f || p.position.y <= brokenPos.y + 0.25f) continue;
-
-                float supportY = FindSupportY(i, U(p.position));
-                if (p.position.y - supportY <= 0.08f) continue;
-
-                // Update existing slot or append new falling slot (zero GC)
-                int slot = -1;
-                for (int k = 0; k < fallingCount; k++)
-                    if (fallingParts[k].partIdx == i) { slot = k; break; }
-                if (slot >= 0)
+                for (int k = 0; k < jiggleCount; k++)
                 {
-                    fallingParts[slot].targetY = Mathf.Min(fallingParts[slot].targetY, supportY);
+                    if (jiggleSlots[k].partIdx == partIdx)
+                    {
+                        var slot = jiggleSlots[k];
+                        slot.timer = slot.duration = 0.12f;
+                        jiggleSlots[k] = slot;
+                        return;
+                    }
                 }
-                else if (fallingCount < fallingParts.Length)
+                return;
+            }
+            if (jiggleCount >= jiggleSlots.Length) return;
+            Vector3 axis = new Vector3(-hitDir.z, 0f, hitDir.x);
+            if (axis.sqrMagnitude < 0.001f) axis = Vector3.right;
+            else axis.Normalize();
+            isJiggling[partIdx] = true;
+            jiggleSlots[jiggleCount++] = new JiggleSlot
+            {
+                partIdx = partIdx,
+                timer = 0.12f,
+                duration = 0.12f,
+                baseScale = partScale[partIdx],
+                baseYaw = partYaw[partIdx],
+                tiltAxis = axis
+            };
+        }
+
+        void ResetJiggleForPart(int partIdx)
+        {
+            if (!isJiggling[partIdx]) return;
+            for (int k = 0; k < jiggleCount; k++)
+            {
+                if (jiggleSlots[k].partIdx != partIdx) continue;
+                var slot = jiggleSlots[k];
+                var tr = partTransforms[partIdx];
+                if (tr)
                 {
-                    fallingParts[fallingCount++] = new FallSlot { partIdx = i, targetY = supportY, velocity = 0f };
+                    tr.localScale = Vector3.one * slot.baseScale;
+                    tr.rotation = Quaternion.Euler(0f, slot.baseYaw, 0f);
                 }
+                jiggleSlots[k] = jiggleSlots[--jiggleCount];
+                break;
+            }
+            isJiggling[partIdx] = false;
+        }
+
+        void TickHitJiggles(float dt)
+        {
+            for (int k = jiggleCount - 1; k >= 0; k--)
+            {
+                var slot = jiggleSlots[k];
+                slot.timer -= dt;
+                Transform tr = partTransforms[slot.partIdx];
+                if (!impactEnabled || slot.timer <= 0f || !tr || state.parts[slot.partIdx].hp <= 0f)
+                {
+                    if (tr)
+                    {
+                        tr.localScale = Vector3.one * slot.baseScale;
+                        tr.rotation = Quaternion.Euler(0f, slot.baseYaw, 0f);
+                    }
+                    isJiggling[slot.partIdx] = false;
+                    jiggleSlots[k] = jiggleSlots[--jiggleCount];
+                    // A turn, teleport or landing may already have crossed the active ring.
+                    SetPart(slot.partIdx, Desired(slot.partIdx));
+                    continue;
+                }
+                float u = 1f - (slot.timer / slot.duration);
+                float wave = Mathf.Sin(u * Mathf.PI * 2.5f) * (1f - u);
+                float xz = 1f + wave * .045f;
+                float y = 1f - wave * .035f;
+                tr.localScale = new Vector3(slot.baseScale * xz, slot.baseScale * y, slot.baseScale * xz);
+                tr.rotation = Quaternion.AngleAxis(wave * 3.5f, slot.tiltAxis) * Quaternion.Euler(0f, slot.baseYaw, 0f);
+                jiggleSlots[k] = slot;
             }
         }
 
-        float FindSupportY(int selfIdx, Vector3 pos)
+        void EnqueueFallDrops(List<StackDropTarget> drops)
         {
-            Transform selfTr = partTransforms[selfIdx];
-            int count = Physics.RaycastNonAlloc(pos + Vector3.up * 0.35f, Vector3.down, surfaceHits, 25f,
-                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-            float highest = -9f;
-            for (int i = 0; i < count; i++)
+            for (int d = 0; d < drops.Count; d++)
             {
-                var h = surfaceHits[i];
-                if (h.normal.y < 0.65f) continue;
-                Transform t = h.collider.transform;
-                if (t.IsChildOf(selfTr) || t.IsChildOf(player.transform) ||
-                    t.IsChildOf(vehicleTransforms[0]) || t.IsChildOf(vehicleTransforms[1]) || t.IsChildOf(vehicleTransforms[2])) continue;
-                if (h.point.y <= pos.y + 0.05f && h.point.y > highest) highest = h.point.y;
+                var drop = drops[d];
+                int idx = drop.partIndex;
+                if (idx < 0 || idx >= state.parts.Count) continue;
+                var p = state.parts[idx];
+                if (p == null || p.hp <= 0f || p.isTitanPart || p.isTitanCore) continue;
+                float targetY = Mathf.Min(p.position.y, drop.targetY);
+                if (p.position.y - targetY <= 0.01f) continue;
+
+                if (isFalling[idx])
+                {
+                    for (int k = 0; k < fallingParts.Count; k++)
+                    {
+                        if (fallingParts[k].partIdx == idx)
+                        {
+                            var slot = fallingParts[k];
+                            slot.targetY = Mathf.Min(slot.targetY, targetY);
+                            fallingParts[k] = slot;
+                            activeFallTargets[idx] = slot.targetY;
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    isFalling[idx] = true;
+                    activeFallTargets[idx] = targetY;
+                    fallingParts.Add(new FallSlot { partIdx = idx, targetY = targetY, velocity = 0f });
+                    SetPart(idx, Desired(idx));
+                }
             }
-            return highest > -8.9f ? highest : pos.y;
         }
 
         void TickFallingParts(float dt)
         {
-            if (fallingCount == 0) return;
-            int landedCount = 0;
-            for (int k = fallingCount - 1; k >= 0; k--)
+            if (fallingParts.Count == 0) return;
+            fallLandings.Clear();
+            float loudest = 0, strongest = 0, landingPitch = 1;
+            AudioClip landingClip = null;
+            int dustBudget = 6;
+            for (int k = fallingParts.Count - 1; k >= 0; k--)
             {
-                ref FallSlot f = ref fallingParts[k];
+                FallSlot f = fallingParts[k];
                 var p = state.parts[f.partIdx];
-                if (p.hp <= 0)
+                if (p.hp <= 0f)
                 {
-                    fallingParts[k] = fallingParts[--fallingCount];
+                    isFalling[f.partIdx] = false;
+                    int last = fallingParts.Count - 1;
+                    if (k != last) fallingParts[k] = fallingParts[last];
+                    fallingParts.RemoveAt(last);
                     continue;
                 }
-                f.velocity = Mathf.Min(22f, f.velocity + 20f * dt);
-                float nextY = p.position.y - f.velocity * dt;
+                f.velocity = Mathf.Min(24f, f.velocity + 22f * dt);
+                float nextY = Mathf.Min(p.position.y, p.position.y - f.velocity * dt);
                 bool landed = nextY <= f.targetY;
-                if (landed) nextY = f.targetY;
+                if (landed) nextY = Mathf.Min(p.position.y, f.targetY);
+                float deltaY = nextY - p.position.y;
                 p.position.y = nextY;
+                // The charge stores its last world contact. Carry its actual planting
+                // offset through a collapse, including saves made during the fall.
+                for (int j = 0; j < state.activeC4s.Count; j++)
+                {
+                    var c = state.activeC4s[j];
+                    if (c.targetPartId == p.id) c.fallbackPosition.y += deltaY;
+                }
                 Vector3 wp = U(p.position);
-                partTransforms[f.partIdx].position = wp;
+                if (partTransforms[f.partIdx]) partTransforms[f.partIdx].position = wp;
+                else if (farField != null) farField.UpdateTransform(f.partIdx, PartMatrix(f.partIdx));
                 if (landed)
                 {
-                    Sparks(wp);
-                    Sound(p.isWood ? sfxHitWood : sfxHitMetal, .55f);
-                    Changed();
-                    fallingParts[k] = fallingParts[--fallingCount];
-                    landings[landedCount++] = wp;
+                    isFalling[f.partIdx] = false;
+                    int last = fallingParts.Count - 1;
+                    if (k != last) fallingParts[k] = fallingParts[last];
+                    fallingParts.RemoveAt(last);
+                    // Release happens after the final position is committed, so PartMatrix
+                    // always contains the landing height, including a pending jiggle.
+                    SetPart(f.partIdx, Desired(f.partIdx));
+                    float distanceSq = Vec3.SqrDistance(p.position, state.playerPos);
+                    if (distanceSq < 42f * 42f && dustBudget > 0)
+                    {
+                        dustBudget--;
+                        Sparks(wp);
+                        EmitBurstOrbs(wp + Vector3.up * .15f, new Color(1.1f,.95f,.78f,.7f), 5,
+                            1.2f, 3.6f, .16f, .34f, .18f, .38f, .25f);
+                    }
+                    float weight = Mathf.Clamp01(f.velocity / 24f);
+                    if (distanceSq <= 14f * 14f) strongest = Mathf.Max(strongest, Mathf.Lerp(.08f, .20f, weight));
+                    float volume = Mathf.Lerp(.32f, .72f, weight) * Mathf.Clamp01(1f - distanceSq / (32f * 32f));
+                    if (volume > loudest)
+                    {
+                        loudest = volume;
+                        landingPitch = Mathf.Lerp(1.04f, .96f, weight);
+                        landingClip = p.isWood ? sfxHitWood : sfxHitMetal;
+                    }
+                    fallLandings.Add(p.position);
+                }
+                else
+                {
+                    fallingParts[k] = f;
                 }
             }
-            if (landedCount == 0) return;
-            Physics.SyncTransforms();
-            for (int k = 0; k < landedCount; k++) EnqueueUnsupportedAbove(landings[k]);
+            if (fallLandings.Count == 0) return;
+            Changed();
+            if (strongest > 0f) AddTrauma(strongest);
+            if (landingClip && now >= nextFallSound)
+            {
+                nextFallSound = now + .06f;
+                Sound(landingClip, loudest, landingPitch);
+            }
+            Phase3StackSolver.ComputeUnsupportedDrops(
+                state.parts, CatalogPlacements, grid, fallLandings,
+                isFalling, activeFallTargets, solverDrops);
+            EnqueueFallDrops(solverDrops);
         }
 
         AudioClip[] playlist;
@@ -2200,7 +3218,7 @@ namespace ScrapBreaker.Phase3
                 incoming = target;
             }
             var outgoing = incoming == bgmSourceA ? bgmSourceB : bgmSourceA;
-            incoming.volume = Mathf.MoveTowards(incoming.volume, .52f, dt * .28f);
+            incoming.volume = Mathf.MoveTowards(incoming.volume, victoryFilm.Playing ? .30f : .52f, dt * .28f);
             outgoing.volume = Mathf.MoveTowards(outgoing.volume, 0f, dt * .28f);
             if (outgoing.volume <= 0f && outgoing.isPlaying) outgoing.Stop();
         }
@@ -2220,6 +3238,13 @@ namespace ScrapBreaker.Phase3
             {
                 if (beams[i]) beams[i].enabled = false;
                 lineLife[i] = 0f;
+            }
+            Array.Clear(droneAssistActive, 0, droneAssistActive.Length);
+            for (int i = 0; i < droneAssistBeams.Length; i++)
+            {
+                if (droneAssistBeams[i]) droneAssistBeams[i].enabled = false;
+                if (droneTetherBeams[i]) droneTetherBeams[i].enabled = false;
+                if (droneTrails[i]) droneTrails[i].enabled = false;
             }
             beamAnim = BeamAnimKind.None;
             if (muzzleLight) muzzleLight.enabled = false;
@@ -2469,8 +3494,8 @@ namespace ScrapBreaker.Phase3
                     if (secondary)
                     {
                         Vector3 slamPos = player.Position;
-                        StartRing(0, slamPos, hdr, .45f, 5.8f, .24f, .44f, .22f);
-                        StartRing(1, slamPos, dustCol, .25f, 4.4f, .15f, .36f, .48f);
+                        StartRing(0, slamPos, hdr, .45f, 6.5f, .24f, .44f, .22f);
+                        StartRing(1, slamPos, dustCol, .25f, 4.8f, .15f, .36f, .48f);
                         for (int k = 0; k < 3; k++)
                         {
                             float ang = elapsed * 2.1f + k * (Mathf.PI * 2f / 3f) + FxRange(-.35f, .35f);
@@ -2733,12 +3758,12 @@ namespace ScrapBreaker.Phase3
             FlashImpact(center + Vector3.up * .5f, lightColors[6], 13f, 20f, .42f);
         }
 
-        void PlayGadgetSplashVfx(Vector3 center, bool acid)
+        void PlayGadgetSplashVfx(Vector3 center, bool acid, float radius)
         {
             Color col = acid ? new Color(1.05f, 3.9f, 0.25f, 1f) : new Color(0.35f, 2.9f, 4.5f, 1f);
             Color lCol = acid ? new Color(0.45f, 1.0f, 0.16f) : new Color(0.30f, 0.85f, 1.0f);
-            StartRing(0, center, col, .25f, 5.0f, .20f, .44f, .24f);
-            StartRing(1, center, col * .75f, .15f, 3.2f, .12f, .34f, .55f);
+            StartRing(0, center, col, .25f, radius, .20f, .44f, .24f);
+            StartRing(1, center, col * .75f, .15f, radius * 0.64f, .12f, .34f, .55f);
             EmitSparksEx(center + Vector3.up * .3f, col, 20, Vector3.up * .8f, 3.2f, 8.5f, .055f, .12f, .24f, .55f, .6f);
             EmitBurstOrbs(center + Vector3.up * .3f, col * .75f, 16, 1.5f, 5.2f, .22f, .52f, .28f, .64f, .75f);
             FlashImpact(center + Vector3.up * .4f, lCol, 10.5f, 16f, .34f);
@@ -2960,6 +3985,24 @@ namespace ScrapBreaker.Phase3
                 obj.GetComponentsInChildren(true,renderScratch);
                 foreach (var mesh in renderScratch) mesh.shadowCastingMode = ShadowCastingMode.Off;
             }
+            else if (kind == 4)
+            {
+                var thruster = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                thruster.name = "Drone_ThrusterGlow";
+                thrusters[pool[kind].Count] = thruster.transform;
+                var tCol = thruster.GetComponent<Collider>();
+                if (tCol) { tCol.enabled = false; Destroy(tCol); }
+                thruster.transform.SetParent(obj.transform, false);
+                thruster.transform.localPosition = new Vector3(0f, -0.18f, -0.18f);
+                thruster.transform.localScale = new Vector3(0.22f, 0.12f, 0.22f);
+                var tMr = thruster.GetComponent<MeshRenderer>();
+                if (tMr)
+                {
+                    tMr.shadowCastingMode = ShadowCastingMode.Off;
+                    tMr.receiveShadows = false;
+                    if (weaponBeamMaterial) tMr.sharedMaterial = weaponBeamMaterial;
+                }
+            }
             Active(obj,false);
             pool[kind].Add(obj.transform);
         }
@@ -2972,40 +4015,119 @@ namespace ScrapBreaker.Phase3
             obj.SetPositionAndRotation(location, yawDeg != 0f ? Quaternion.Euler(0f, yawDeg, 0f) : Quaternion.identity);
             Active(obj.gameObject,true);
         }
+        // Maintain only the closest 300 pickups. Build a max heap lazily when the cap is exceeded.
+        void SiftPickup(int root, int count)
+        {
+            int index = proxyIndices[root];
+            float distance = proxyDistance[root];
+            for (int child = 2 * root + 1; child < count; child = 2 * root + 1)
+            {
+                if (child + 1 < count && proxyDistance[child + 1] > proxyDistance[child]) child++;
+                if (proxyDistance[child] <= distance) break;
+                proxyIndices[root] = proxyIndices[child];
+                proxyDistance[root] = proxyDistance[child];
+                root = child;
+            }
+            proxyIndices[root] = index;
+            proxyDistance[root] = distance;
+        }
+
+        static void DroneLine(LineRenderer line, bool visible, Vector3 start, Vector3 end, float width, float taper)
+        {
+            if (line.enabled != visible) line.enabled = visible;
+            if (!visible) return;
+            line.startWidth = width;
+            line.endWidth = width * taper;
+            line.SetPosition(0, start);
+            line.SetPosition(1, end);
+        }
+
+        static readonly float[] PickupCenters = { .093f, .128f, .157f, .213f };
+
         void SyncViews()
         {
             Array.Copy(used,previousUsed,used.Length);
             Array.Clear(used,0,used.Length);
-            int count = 0, farthest = 0;
+            int count = 0;
+            bool heap = false;
             for (int i = 0; i < state.groundPiles.Count; i++)
             {
                 var p = state.groundPiles[i];
-                float d = Vec3.SqrDistance(state.playerPos,p.position);
-                if (d > 65*65 || !WorldChunkGrid.IsChunkActive(activeMask,WorldChunkGrid.GetChunkIndex(p.position))) continue;
+                float d = Vec3.SqrDistance(state.playerPos, p.position);
+                if (d > 65f * 65f) continue;
                 if (count < ProxyLimit)
                 {
                     proxyIndices[count] = i;
-                    proxyDistance[count] = d;
-                    if (d > proxyDistance[farthest]) farthest = count;
-                    count++;
+                    proxyDistance[count++] = d;
+                    continue;
                 }
-                else if (d < proxyDistance[farthest])
+                if (!heap)
                 {
-                    proxyIndices[farthest] = i;
-                    proxyDistance[farthest] = d;
-                    for (int k = 0; k < count; k++)
-                        if (proxyDistance[k] > proxyDistance[farthest]) farthest = k;
+                    for (int k = count / 2 - 1; k >= 0; k--) SiftPickup(k, count);
+                    heap = true;
                 }
+                if (d >= proxyDistance[0]) continue;
+                proxyIndices[0] = i;
+                proxyDistance[0] = d;
+                SiftPickup(0, count);
             }
+
+            // Bind only to pickups actually drawn, after player/vehicle/drone transfers.
+            // A consumed pile or a same-frame transition to Returning leaves no stale line.
+            int fleet = state.drones.Count;
+            Array.Clear(tetherIds, 0, fleet);
             for (int i = 0; i < count; i++)
             {
                 var p = state.groundPiles[proxyIndices[i]];
-                float bob = 0.08f * Mathf.Sin(elapsed * 3.2f + p.pileId);
+                float bob = .08f * Mathf.Sin(elapsed * 3.2f + p.pileId);
                 float spin = (elapsed * 95f + p.pileId * 37f) % 360f;
-                Proxy(p.visualKind, U(p.position) + Vector3.up * bob, spin);
+                Vector3 pos = U(p.position) + Vector3.up * bob;
+                Proxy(p.visualKind, pos, spin);
+                for (int k = 0; k < fleet; k++)
+                {
+                    var drone = state.drones[k];
+                    if (drone.targetPileId != p.pileId || drone.phase != DronePhase.Seeking ||
+                        Vec3.SqrDistance(p.position, drone.position) > 14f * 14f) continue;
+                    tetherIds[k] = p.pileId;
+                    tetherEnds[k] = pos + Vector3.up * PickupCenters[p.visualKind];
+                }
             }
-            foreach (var d in state.drones)
-                Proxy(4,U(d.position) + Vector3.up*(d.phase == DronePhase.Idle ? 0 : 1.6f), 0f);
+            for (int i = 0; i < fleet; i++)
+            {
+                var d = state.drones[i];
+                float phase = elapsed * 4.2f + d.droneId * 1.7f;
+                float bob = .12f * Mathf.Sin(phase);
+                float lift = d.phase == DronePhase.Idle ? 0f : 1.6f;
+                droneLift[i] = Mathf.MoveTowards(droneLift[i], lift, Time.deltaTime * 7f);
+                Vector3 dPos = U(d.position) + Vector3.up * (droneLift[i] + bob);
+                // Core escort anchors repeat in pairs. Offset the second pair visually.
+                float spacing = i >= 2 && d.phase == DronePhase.Idle ? 1.85f : 0f;
+                droneSpacing[i] = Mathf.MoveTowards(droneSpacing[i], spacing, Time.deltaTime * 6f);
+                dPos.z -= droneSpacing[i];
+                Proxy(4, dPos, droneYaw[i]);
+                float fill = Mathf.Clamp01((float)d.cargo.TotalRawCount / Phase3DroneService.DroneCargoCapacity);
+                float glow = .20f + fill * .10f + .018f * Mathf.Sin(phase * 1.6f);
+                thrusters[i].localScale = new Vector3(glow, glow * .6f, glow);
+
+                bool flying = !titleOpen && !shop && !paused && !draft;
+                Vector3 exhaust = thrusters[i].position;
+                Vector3 wake = Vector3.ClampMagnitude((U(d.position) - dronePrevious[i]) *
+                    (.024f / Mathf.Max(.001f, Time.deltaTime)), .72f);
+                DroneLine(droneTrails[i], flying, exhaust, exhaust - Vector3.up * (glow + .09f) - wake, glow * .58f, .12f);
+                bool allow = driving < 0 && !recalled && flying && d.phase != DronePhase.Returning;
+                if (d.phase == DronePhase.Returning) droneAssistActive[i] = false;
+                float wave = Mathf.Sin(elapsed * 8f + i * 1.7f);
+                Vector3 muzzle = dPos + pool[4][i].forward * .32f + Vector3.up * .10f;
+                DroneLine(droneAssistBeams[i], allow && droneAssistActive[i], muzzle, assistEnd, .042f + .005f * wave, .65f);
+                DroneLine(droneTetherBeams[i], allow && tetherIds[i] > 0, dPos - Vector3.up * .10f,
+                    tetherEnds[i], .030f + .003f * wave, 1.55f);
+            }
+            for (int i = state.drones.Count; i < Phase3Catalog.MaxDrones; i++)
+            {
+                if (droneAssistBeams[i] && droneAssistBeams[i].enabled) droneAssistBeams[i].enabled = false;
+                if (droneTetherBeams[i] && droneTetherBeams[i].enabled) droneTetherBeams[i].enabled = false;
+                if (droneTrails[i] && droneTrails[i].enabled) droneTrails[i].enabled = false;
+            }
             foreach (var c in state.activeC4s) Proxy(5,U(c.fallbackPosition), 0f);
             for (int k = 0; k < used.Length; k++)
                 for (int i = used[k]; i < previousUsed[k]; i++)
@@ -3033,10 +4155,11 @@ namespace ScrapBreaker.Phase3
             Active(titlePanel,titleOpen);
             Active(saveWarning.gameObject,readOnly && !titleOpen);
             Active(shopPanel,shop);
+            Active(replayVictory.transform.parent.gameObject, state.victory);
             Active(pausePanel,paused);
             Active(draftPanel,draft);
             Active(hud,!open);
-            if (open) { ResetImpact(); SawSound(false); charge = 0; }
+            if (open) { ResetImpact(); SawSound(false); ClearAllVfx(); charge = 0; }
             suppressFire = true;
         }
         void UpdateDraft()
@@ -3103,8 +4226,9 @@ namespace ScrapBreaker.Phase3
         void ApplyQuality()
         {
             bool high = quality == 0, low = quality == 2;
-            // All alive scrap across the full 260m x 260m map always stays visible;
-            // quality tiers tune LOD sharpness, dynamic shadow radius, and MSAA/AA!
+            // All alive scrap across the full 390m x 390m map always stays visible via near ActiveView + far DrawMeshInstanced LOD2;
+            // ActiveViewRadius (64/56/50m) > LeadRadius (46m) > CollisionRadius (42m) and > 42m LOD2 transition!
+            activeViewRadius = high ? 64f : low ? 50f : 56f;
             castRadius = high ? 32 : low ? 14 : 22;
             QualitySettings.lodBias = high ? 1.25f : low ? .72f : 1.0f;
             QualitySettings.shadowDistance = high ? 68 : low ? 34 : 52;
@@ -3134,10 +4258,7 @@ namespace ScrapBreaker.Phase3
 
         int VisibleParts()
         {
-            int count = visibleCount;
-            foreach (var p in titanParts)
-                if (p.hp > 0 && !WorldChunkGrid.IsChunkActive(activeMask,p.chunkIndex)) count--;
-            return count;
+            return visibleCount + (farField != null ? farField.TotalInstancedCount : 0);
         }
 
         void MonitorFrames()
@@ -3152,8 +4273,8 @@ namespace ScrapBreaker.Phase3
             sampleFrames++;
             sampleSeconds += Time.unscaledDeltaTime;
             if (sampleSeconds < .25f) return;
-            perfText.text = string.Format("{0:0} FPS  |  {1:0.0} ms  |  激活 {2}  |  阴影 {3}  |  {4}",
-                sampleFrames/sampleSeconds,1000*sampleSeconds/sampleFrames,VisibleParts(),shadowCount,QualityNames[quality]);
+            perfText.text = string.Format("{0:0} FPS | {1:0.0} ms | 可见 {2} (近{3}) | 阴影 {4} | {5}",
+                sampleFrames/sampleSeconds,1000*sampleSeconds/sampleFrames,VisibleParts(),visibleCount,shadowCount,QualityNames[quality]);
             sampleFrames = 0;
             sampleSeconds = 0;
         }
@@ -3220,6 +4341,7 @@ namespace ScrapBreaker.Phase3
             if (paused)
             {
                 if (SettingsInput(pauseVolume,pauseImpact,pauseQuality)) return;
+                if (state.victory && Pressed(replayVictory,Gold)) { BeginVictory(); return; }
                 if (Pressed(returnButton,Cyan))
                 {
                     if (FlushSync(true)) OpenTitle();
@@ -3276,8 +4398,8 @@ namespace ScrapBreaker.Phase3
             Entry(3,s < 4 ? "精密分拣   →   "+Phase3Catalog.SortingPercents[s]+"%" : "精密分拣",s < 4 ? Phase3Catalog.SortingPrices[s] : -1);
             Entry(4,"搬运无人机   "+d+"/4",d < 4 ? Phase3Catalog.DronePrices[d] : -1);
             for (int i = 0; i < 4; i++)
-                Entry(5+i,Phase2ShopDefs.GadgetLabels[i]+"   "+Money.gadgetCounts[i]+"/2",
-                    Money.gadgetCounts[i] < Phase2ShopDefs.MaxCarryPerConsumable ? Phase2ShopDefs.GadgetPrices[i] : -1);
+                Entry(5+i,Phase2ShopDefs.GadgetLabels[i]+"   "+Money.gadgetCounts[i]+"/"+Phase3Catalog.MaxCarryPerConsumable,
+                    Money.gadgetCounts[i] < Phase3Catalog.MaxCarryPerConsumable ? Phase2ShopDefs.GadgetPrices[i] : -1);
             for (int i = 0; i < 3; i++)
             {
                 var v = state.vehicles[i];
@@ -3347,16 +4469,20 @@ namespace ScrapBreaker.Phase3
         readonly Text[] slots = new Text[8], entries = new Text[18], cards = new Text[3], markers = new Text[16];
         readonly long[] prices = new long[18];
         readonly Vector3[] scans = new Vector3[16];
-        readonly string[] distances = new string[385];
+        readonly string[] distances = new string[560];
         readonly string[] seconds = new string[26];
         readonly string[] locks = new string[9];
+        readonly string[] droneLabels = new string[4 * (Phase3Catalog.MaxDrones + 1)];
+        readonly string[] droneLoads = new string[Phase3Catalog.MaxDrones * Phase3DroneService.DroneCargoCapacity + 1];
+        Text droneLoad;
+        int lastDriver = -2;
         Font font;
         GameObject hud, shopPanel, draftPanel, pausePanel, targetBox;
         Text location, progress, boss, arrow, meters, wallet, bag, cargo, drones, gadget, title, cooldown, feedback,
             label, requirement, hint, shopTitle, recommendation, draftTitle, saveWarning;
         Image clearBar, bagBar, heatBar, targetBar, dot;
         int scanCount, lastUsed = -1, lastCap, lastCargo = -1, lastVehicle = -2, lastCapacity,
-            lastDrones = -1, lastGadget = -1, lastCompleted = -1, lastLevel = -1, lastTool = -1;
+            lastDrones = -1, lastDroneStatusKey = -1, lastGadget = -1, lastCompleted = -1, lastLevel = -1, lastTool = -1;
         long lastCash = -1;
         const string ImpactPreference = "ScrapBreaker.Phase3.Impact";
         bool impactEnabled;
@@ -3393,7 +4519,8 @@ namespace ScrapBreaker.Phase3
         {
             hudRect = (RectTransform)ui;
             for (int i = 1; i < pieceLabels.Length; i++) pieceLabels[i] = "+" + i + " 件";
-            comboLabels = new string[state.parts.Count+1];
+            // Most chains are short. Avoid allocating one formatted string per world part on startup.
+            comboLabels = new string[257];
             for (int i = 2; i < comboLabels.Length; i++) comboLabels[i] = "连拆 ×" + i;
             for (int i = 0; i < popups.Length; i++)
             {
@@ -3441,12 +4568,14 @@ namespace ScrapBreaker.Phase3
             streak = (comboTime > 0 ? streak : 0) + broken;
             comboTime = ComboWindow;
             if (streak < 2) return;
-            comboLabel.text = comboLabels[streak];
+            comboLabel.text = streak < comboLabels.Length ? comboLabels[streak] : "连拆 ×" + streak;
             comboGroup.alpha = 1;
             if (now < nextComboSound || !sfxSellTick) return;
             nextComboSound = now+.12f;
-            comboAudio.pitch = 1.04f + Mathf.Min(streak-2,8)*.05f;
-            comboAudio.PlayOneShot(sfxSellTick,.38f);
+            comboAudio.pitch = 1.02f + Mathf.Min(streak-2,8)*.03f;
+            comboAudio.clip = sfxSellTick;
+            comboAudio.volume = .32f;
+            comboAudio.Play();
         }
 
         void TickFeedback(float dt)
@@ -3481,7 +4610,7 @@ namespace ScrapBreaker.Phase3
             if (comboTime < .32f) comboGroup.alpha = comboTime/.32f;
         }
 
-        static RectTransform Element(Transform parent,string name,float x,float y,float w,float h)
+        internal static RectTransform Element(Transform parent,string name,float x,float y,float w,float h)
         {
             var rect = new GameObject(name,typeof(RectTransform)).GetComponent<RectTransform>();
             rect.SetParent(parent,false);
@@ -3489,14 +4618,14 @@ namespace ScrapBreaker.Phase3
             rect.anchoredPosition = new Vector2(x,y);
             return rect;
         }
-        static Image Box(Transform parent,float x,float y,float w,float h,Color color)
+        internal static Image Box(Transform parent,float x,float y,float w,float h,Color color)
         {
             var image = Element(parent,"Panel",x,y,w,h).gameObject.AddComponent<Image>();
             image.raycastTarget = false;
             image.color = color;
             return image;
         }
-        Text Caption(Transform parent,float x,float y,float width,int size,Color tint,string text = "",float height = 34)
+        internal Text Caption(Transform parent,float x,float y,float width,int size,Color tint,string text = "",float height = 34)
         {
             Text t = Element(parent,"Label",x,y,width,height).gameObject.AddComponent<Text>();
             t.font = font;
@@ -3564,17 +4693,18 @@ namespace ScrapBreaker.Phase3
                 Caption(guide,104,y,348,20,Ice,actions[i]).alignment = TextAnchor.MiddleLeft;
             }
 
-            pausePanel = Box(root,0,0,728,570,panel).gameObject;
+            pausePanel = Box(root,0,0,728,642,panel).gameObject;
             var pause = pausePanel.transform;
-            Box(pause,0,283,728,4,Cyan);
-            Caption(pause,0,227,700,29,Cyan,"作业暂停",48);
-            Caption(pause,0,173,704,18,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
-            pauseVolume = MenuButton(pause,110,VolumeLabels[volumeIndex],Ice);
-            pauseQuality = MenuButton(pause,41,QualityLabels[quality],Ice);
-            pauseImpact = MenuButton(pause,-28,ImpactLabel,Ice);
-            returnButton = MenuButton(pause,-97,"返回主菜单",Cyan);
-            quitButton = MenuButton(pause,-166,readOnly ? "退出只读试玩" : "保存并退出游戏",Mint);
-            Caption(pause,0,-238,700,19,Dim,readOnly ? "只读试玩    /    ESC 恢复作业" : "F3 性能监视    /    F5 保存进度    /    ESC 恢复作业");
+            Box(pause,0,319,728,4,Cyan);
+            Caption(pause,0,266,700,29,Cyan,"作业暂停",48);
+            Caption(pause,0,215,704,18,Ice,"1–8 或滚轮切换工具   ·   Q 切换道具   ·   G 使用   ·   V 扫描");
+            pauseVolume = MenuButton(pause,155,VolumeLabels[volumeIndex],Ice);
+            pauseQuality = MenuButton(pause,86,QualityLabels[quality],Ice);
+            pauseImpact = MenuButton(pause,17,ImpactLabel,Ice);
+            returnButton = MenuButton(pause,-52,"返回主菜单",Cyan);
+            quitButton = MenuButton(pause,-121,readOnly ? "退出只读试玩" : "保存并退出游戏",Mint);
+            replayVictory = MenuButton(pause,-190,"重播通关CG",Gold);
+            Caption(pause,0,-268,700,19,Dim,readOnly ? "只读试玩    /    ESC 恢复作业" : "F3 性能监视    /    F5 保存进度    /    ESC 恢复作业");
 
             perfPanel = Box(root,736,506,418,42,Ink).gameObject;
             perfText = Caption(perfPanel.transform,0,0,414,15,Mint);
@@ -3609,13 +4739,19 @@ namespace ScrapBreaker.Phase3
             arrow = Caption(top,74,0,30,19,Mint);
             meters = Caption(top,126,0,72,15,Ice);
             boss = Caption(top,352,0,320,15,Gold);
-            var left = Box(ui,-796,-476,276,92,Ink).transform;
-            Box(left,-136,0,3,92,Mint);
-            wallet = Caption(left,-40,29,184,21,Mint);
-            drones = Caption(left,82,29,104,13,Dim);
-            bag = Caption(left,0,3,258,14,Ice);
-            bagBar = Gauge(left,0,-10,244,Cyan);
-            cargo = Caption(left,0,-29,262,13,Gold);
+            var left = Box(ui,-772,-476,324,92,Ink).transform;
+            Box(left,-160,0,3,92,Mint);
+            wallet = Caption(left,-76,29,162,21,Mint);
+            drones = Caption(left,63,29,112,13,Dim);
+            droneLoad = Caption(left,138,29,40,12,Ice);
+            string[] modes = { "待命", "采集", "协助", "返航" };
+            for (int n = 0; n <= Phase3Catalog.MaxDrones; n++)
+                for (int m = 0; m < modes.Length; m++)
+                    droneLabels[n * 4 + m] = n == 0 ? "无人机 0/4" : "无人机 " + n + "/4 · " + modes[m];
+            for (int n = 0; n < droneLoads.Length; n++) droneLoads[n] = n == 0 ? "" : n + "件";
+            bag = Caption(left,0,3,300,14,Ice);
+            bagBar = Gauge(left,0,-10,292,Mint);
+            cargo = Caption(left,0,-29,306,13,Gold);
             var rail = Box(ui,710,-476,448,92,Ink).transform;
             for (int i = 0; i < 8; i++)
                 slots[i] = Caption(rail,(i-3.5f)*54,29,54,12,Dim,(i+1)+" "+SlotNames[i]);
@@ -3665,6 +4801,8 @@ namespace ScrapBreaker.Phase3
             feedback = Caption(root,0,294,1150,21,Gold);
             saveWarning = Caption(root,0,321,1000,17,Gold,"只读试玩 · 原存档和备份已保留");
             saveWarning.gameObject.SetActive(readOnly);
+            victoryFilm = new Phase3VictoryCutscene(this, canvas.GetComponent<Canvas>(), pool[4], thrusters,
+                weaponBeamMaterial ? weaponBeamMaterial : fallbackBeamMat);
         }
 
         void Banner(string text)
@@ -3717,7 +4855,7 @@ namespace ScrapBreaker.Phase3
             Active(firstSteps,elapsed < guideUntil && Money.soldRawCount == 0);
             location.text = WorldChunkGrid.GetZoneLabel(zone);
             arrow.text = Bearing(hubTransform.position);
-            meters.text = distances[Mathf.Min(384,Mathf.RoundToInt(Vec3.Distance(state.playerPos,Hub)))];
+            meters.text = distances[Mathf.Min(distances.Length-1,Mathf.RoundToInt(Vec3.Distance(state.playerPos,Hub)))];
             if (cleared != lastCompleted)
             {
                 lastCompleted = cleared;
@@ -3736,7 +4874,26 @@ namespace ScrapBreaker.Phase3
                 bag.text = (usedBag >= lastCap ? "背包已满 · 回站交付    " : "背包    ")+usedBag+" / "+lastCap;
                 Fill(bagBar,(float)usedBag/lastCap);
             }
-            if (lastDrones != Money.ownedDrones) { lastDrones = Money.ownedDrones; drones.text = "无人机  "+lastDrones+"/4"; }
+            int dRet = 0, dAssist = 0, dSeek = 0, dCargo = 0;
+            for (int i = 0; i < state.drones.Count; i++)
+            {
+                var d = state.drones[i];
+                if (d == null) continue;
+                dCargo += d.cargo != null ? d.cargo.TotalRawCount : 0;
+                if (d.phase == DronePhase.Returning) dRet++;
+                else if (i < Phase3Catalog.MaxDrones && droneAssistActive[i]) dAssist++;
+                else if (d.phase == DronePhase.Seeking) dSeek++;
+            }
+            int mode = dRet > 0 ? 3 : dAssist > 0 ? 2 : dSeek > 0 ? 1 : 0;
+            int dKey = (mode << 16) | dCargo;
+            if (dKey != lastDroneStatusKey || Money.ownedDrones != lastDrones)
+            {
+                lastDroneStatusKey = dKey;
+                lastDrones = Money.ownedDrones;
+                drones.text = droneLabels[lastDrones * 4 + mode];
+                droneLoad.text = dCargo < droneLoads.Length ? droneLoads[dCargo] : dCargo + "件";
+                drones.color = lastDrones == 0 ? Dim : mode == 3 ? Gold : mode == 2 ? Cyan : Mint;
+            }
             int vi = driving >= 0 ? driving : nearest;
             int load = vi >= 0 ? state.vehicles[vi].cargo.UsedSlots : 0;
             int cap = vi >= 0 ? state.vehicles[vi].cargo.capacitySlots : 0;
@@ -3746,23 +4903,45 @@ namespace ScrapBreaker.Phase3
                 cargo.text = vi < 0 ? "V  稀土扫描     /     F5  保存" : state.vehicles[vi].Spec.name+"    "+load+" / "+cap+" 格";
             }
             int t = state.equippedToolIndex;
+            if (lastDriver != driving)
+            {
+                lastDriver = driving;
+                lastTool = lastGadget = -1;
+            }
             if (lastTool != t || lastLevel != Money.highestToolLevel)
             {
                 lastTool = t; lastLevel = Money.highestToolLevel;
-                for (int i = 0; i < slots.Length; i++) slots[i].color = i == t ? Cyan : i < lastLevel ? Ice : Dim;
-                title.text = Tool.name+"    /    "+Tool.secondaryDesc;
+                for (int i = 0; i < slots.Length; i++)
+                    slots[i].color = driving < 0 && i == t ? Cyan : i < lastLevel ? Ice : Dim;
+                title.text = driving == 2 ? "悬浮快艇    /    12 m 磁脉冲" :
+                    driving == 1 ? "履带机甲    /    车载钻 Lv." + Ride.GetMountedDrillLevel(lastLevel) :
+                    driving == 0 ? "自卸三轮    /    Lv.2 撞击" : Tool.name + "    /    " + Tool.secondaryDesc;
             }
-            int stock = Money.gadgetCounts[clock.gadget];
-            if (lastGadget != clock.gadget*10+stock)
+            if (driving >= 0)
             {
-                lastGadget = clock.gadget*10+stock;
-                gadget.text = "Q   "+Phase2ShopDefs.GadgetLabels[clock.gadget]+"   ×"+stock+"      /      G   使用";
+                gadget.text = driving == 2 ? "22 m 磁力尾流    ·    低速驶入绿区卸货" :
+                    driving == 1 ? "13 m 吸盘    ·    C 压缩车斗" : "6 m 自动吸取    ·    右键加强吸力";
+                float remain = driving == 2 ? skiffPulseCd : driving == 1 ? clock.primary : Mathf.Max(0, nextRam - elapsed);
+                float duration = driving == 2 ? 2.5f * Perks.CooldownMultiplier : driving == 1 ? .14f : .28f;
+                cooldown.text = driving == 2 ? seconds[Mathf.CeilToInt(remain)] : remain > 0 ? "回转" : "就绪";
+                heatBar.color = Cyan;
+                Fill(heatBar, 1f - remain / duration);
             }
-            cooldown.text = t == 1 && clock.hot ? "过热" : seconds[Mathf.CeilToInt(clock.secondary[t])];
-            heatBar.color = t == 1 ? Gold : Cyan;
-            Fill(heatBar,t == 1 ? clock.heat : 1-clock.secondary[t]/Tool.secondaryCooldown);
+            else
+            {
+                int stock = Money.gadgetCounts[clock.gadget];
+                if (lastGadget != clock.gadget * 10 + stock)
+                {
+                    lastGadget = clock.gadget * 10 + stock;
+                    gadget.text = "Q   " + Phase2ShopDefs.GadgetLabels[clock.gadget] + "   ×" + stock + "      /      G   使用";
+                }
+                cooldown.text = t == 1 && clock.hot ? "过热" : seconds[Mathf.CeilToInt(clock.secondary[t])];
+                heatBar.color = t == 1 ? Gold : Cyan;
+                Fill(heatBar,t == 1 ? clock.heat : 1-clock.secondary[t]/Tool.secondaryCooldown);
+            }
             hint.text = driving == 1 ? "左键  车载钻    右键  吸盘    C  压缩    R  召回    E  下车" :
-                driving >= 0 ? "Shift  加速    空格  制动    低速驶入绿区卸货    R  召回    E  下车" :
+                driving == 2 ? "Shift  加速    右键  12m磁脉冲震波    低速驶入绿区卸货    R  召回    E  下车" :
+                driving == 0 ? "Shift  加速    空格  制动    右键  强吸    R  召回    E  下车" :
                 nearest >= 0 ? "E  驾驶      Shift + E  背包装车" :
                 AtHub ? "F  打开回收终端      E  交付背包" : Tool.primaryDesc;
             var part = Target(45);
@@ -3771,15 +4950,19 @@ namespace ScrapBreaker.Phase3
             if (!show) dot.color = Ice;
             if (show)
             {
-                int level = driving < 0 ? Tool.level : Ride.GetMountedDrillLevel(Money.highestToolLevel);
-                bool blocked = part.isLocked || part.EffectiveHardness > level;
-                bool far = aimRange > (driving < 0 ? Tool.range : 8.5f);
-                dot.color = blocked ? Gold : weak ? Mint : Cyan;
+                int level = driving < 0 ? Tool.level : driving == 1 ?
+                    Ride.GetMountedDrillLevel(Money.highestToolLevel) : Ride.Spec.ramHardnessLevel;
+                bool blocked = part.isLocked || part.EffectiveHardness > level || (part.isTitanCore && driving >= 0);
+                bool far = driving == 2 ? Vec3.SqrDistance(part.position, state.playerPos) > 12f * 12f :
+                    aimRange > (driving < 0 ? Tool.range : driving == 1 ? 8.5f : 3f);
+                dot.color = blocked ? Gold : weak && driving < 0 ? Mint : Cyan;
                 label.text = part.displayName;
                 targetBar.color = dot.color;
                 Fill(targetBar,part.hp/part.maxHp);
                 requirement.text = part.isLocked ? "护盾锁定 · 先拆当前组" : part.isTitanCore ? "核心 · 手持量子左键直射" :
-                    blocked ? locks[part.EffectiveHardness] : far ? "距离过远" : part.resonantMarked ? "共振标记" :
+                    blocked ? locks[part.EffectiveHardness] : far ? "距离过远" : driving == 0 ? "向前撞击" :
+                    driving == 2 ? (skiffPulseCd > 0 ? "磁脉冲冷却中" : "右键 磁脉冲") : driving == 1 ? "左键 车载钻" :
+                    part.resonantMarked ? "共振标记" :
                     part.status.HasCryo ? "脆化" : part.status.HasAcid ? "酸蚀" : weak ? "弱点" : "可拆解";
             }
             for (int i = 0; i < markers.Length; i++)

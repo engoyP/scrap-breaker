@@ -31,6 +31,11 @@ static class Phase3Rules
             DenseWorld();
             Perks();
             SaveAndRecovery();
+            ArenaAndCatalogParity();
+            RealPrefixMigrationAndTamper();
+            Phase3DroneOverhaul();
+            ProgressiveDeltasAndPerks();
+            StackCollapseAndGroundSupport();
             Console.WriteLine("ALL PHASE 3 RULE CHECKS PASSED (" + checks + " assertions).");
             return 0;
         }
@@ -53,7 +58,7 @@ static class Phase3Rules
     {
         string[] models = { "Hammer", "CircularSaw", "PneumaticBreaker", "ThermalTorch",
                             "SonicResonator", "PlasmaCutter", "MagnetCannon", "QuantumRay" };
-        int[] prices = { 0, 1200, 6500, 24000, 78000, 260000, 820000, 2400000 };
+        int[] prices = { 0, 900, 4800, 19500, 68000, 235000, 760000, 2250000 };
         var e = new Phase3Economy();
         Check(Phase3Catalog.Tools.Length == 8 && e.highestToolLevel == 1, "free hammer and eight slots");
         for (int i = 0; i < models.Length; i++)
@@ -83,7 +88,7 @@ static class Phase3Rules
             Check(part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 6 && part.paidMask == 15 &&
                   part.ApplyHit(i + 1, 100, spec.damageType, source, false) == 0, label + " final payout only once");
         }
-        Check(e.spentTotal == 3589700 && !e.BuyNextTool() && Phase3Catalog.GetNextMilestoneToolPrice(8) == 0,
+        Check(e.spentTotal == 3338200 && !e.BuyNextTool() && Phase3Catalog.GetNextMilestoneToolPrice(8) == 0,
               "total tool spend and terminal state");
         Check(Phase3Catalog.Tools[7].secondaryCooldown == 25 && Phase3Catalog.Tools[7].damageType == DamageType.Quantum,
               "quantum orbital timer");
@@ -98,14 +103,21 @@ static class Phase3Rules
         for (int i = 0; i < 6; i++) Check(e.BuyBagUpgrade() && e.bag.capacitySlots == e.BagCapacity, "bag tier " + i);
         for (int i = 0; i < 4; i++) Check(e.BuyMagnetUpgrade(), "magnet tier " + i);
         for (int i = 0; i < 3; i++) Check(e.BuySortingUpgrade(), "sorting tier " + i);
-        Check(e.BagCapacity == 500 && e.MagnetRadius == 14 && e.SortingPercent == 15 &&
+        Check(e.BagCapacity == 520 && e.MagnetRadius == 22f && e.SortingPercent == 15 &&
               !e.BuyBagUpgrade() && !e.BuyMagnetUpgrade() && !e.BuySortingUpgrade(), "upgrade caps");
+        Check(Phase3Catalog.MaxCarryPerConsumable == 5 && Phase2ShopDefs.MaxCarryPerConsumable == 2,
+              "Phase 3 vs Phase 2 gadget stock cap");
         foreach (Phase2Gadget g in Enum.GetValues(typeof(Phase2Gadget)))
         {
             long before = e.wallet;
-            Check(e.BuyGadget(g) && e.BuyGadget(g) && !e.BuyGadget(g) &&
-                  before - e.wallet == 2 * Phase2ShopDefs.GadgetPrices[(int)g], g + " stock cap");
-            Check(e.ConsumeGadget(g) && e.ConsumeGadget(g) && !e.ConsumeGadget(g), g + " cannot go negative");
+            for (int k = 0; k < Phase3Catalog.MaxCarryPerConsumable; k++)
+                Check(e.BuyGadget(g), g + " buy " + k);
+            Check(!e.BuyGadget(g) &&
+                  before - e.wallet == Phase3Catalog.MaxCarryPerConsumable * Phase2ShopDefs.GadgetPrices[(int)g],
+                  g + " stock cap");
+            for (int k = 0; k < Phase3Catalog.MaxCarryPerConsumable; k++)
+                Check(e.ConsumeGadget(g), g + " consume " + k);
+            Check(!e.ConsumeGadget(g), g + " cannot go negative");
         }
         e.bag.batches.Add(ScrapBatch.CreateLoose(1, 3, 5, false));
         e.bag.batches.Add(ScrapBatch.CreateLoose(2, 3, 5, true));
@@ -127,8 +139,9 @@ static class Phase3Rules
     static void Vehicles()
     {
         Check(VehicleCatalog.Specs.Length == 3, "three vehicles");
-        int[] prices = { 3200, 45000, 320000 };
-        int[] maxSlots = { 280, 750, 1500 };
+        int[] prices = { 1600, 22000, 145000 };
+        int[] maxSlots = { 460, 1200, 2400 };
+        float[] vacRadii = { 6.0f, 13.0f, 22.0f };
         for (int i = 0; i < 3; i++)
         {
             var v = Vehicle(i);
@@ -137,7 +150,7 @@ static class Phase3Rules
             Check(e.BuyVehicle(v) && e.wallet == 0 && !e.BuyVehicle(v), v.kind + " purchase");
             Check(v.GetMountedDrillLevel(8) == (i == 1 ? 6 : 0) && v.GetMountedDrillLevel(4) == (i == 1 ? 4 : 0),
                   v.kind + " drill capped by ownership and level 6");
-            Check(v.Spec.isHover == (i == 2) && (i != 2 || v.Spec.vacuumRadius == 14), v.kind + " wake");
+            Check(v.Spec.isHover == (i == 2) && v.Spec.vacuumRadius == vacRadii[i], v.kind + " wake");
             e.wallet = 600000;
             Check(e.BuyVehicleCargoUpgrade(v) && e.BuyVehicleCargoUpgrade(v) && !e.BuyVehicleCargoUpgrade(v) &&
                   v.cargo.capacitySlots == maxSlots[i] && v.Valid, v.kind + " cargo tiers");
@@ -188,7 +201,7 @@ static class Phase3Rules
             else s.titan.GetGroupIds(i / 3)[i % 3] = p.id;
         }
         var large = Part(200, 1);
-        large.pieces = 100;
+        large.pieces = 164;
         s.parts.Add(large);
         s.parts.Add(Part(201, 2));
         s.titan.Bind(s.parts);
@@ -208,7 +221,7 @@ static class Phase3Rules
         plate.status.ApplyAcid(8);
         plate.ApplyHit(6, 100, DamageType.Blunt, DamageSourceKind.VehicleAttachment, true, true);
         Check(plate.EffectiveHardness == 7 && plate.hp == 100, "acid plus drill cannot bypass Titan armor");
-        s.economy.startingGrant = s.economy.wallet = 3589700;
+        s.economy.startingGrant = s.economy.wallet = 3338200;
         for (int level = 2; level <= 8; level++) Check(s.economy.BuyNextTool(), "Titan test setup Lv." + level);
 
         // Every blast names all plates, the core and duplicate contacts. Reversing input must not spill damage.
@@ -356,26 +369,35 @@ static class Phase3Rules
 
     static void World()
     {
-        Check(WorldChunkGrid.WorldSize == 260 && WorldChunkGrid.ChunkSize == 65 &&
-              WorldChunkGrid.GridDim == 4 && WorldChunkGrid.TotalChunks == 16, "260m world grid");
-        int[] masks = { 0x0033, 0x0077, 0x00ee, 0x00cc, 0x0333, 0x0777, 0x0eee, 0x0ccc,
-                        0x3330, 0x7770, 0xeee0, 0xccc0, 0x3300, 0x7700, 0xee00, 0xcc00 };
-        for (int i = 0; i < 16; i++)
+        Check(WorldChunkGrid.WorldSize == 390 && WorldChunkGrid.WorldHalfSize == 195 &&
+              WorldChunkGrid.ChunkSize == 65 && WorldChunkGrid.GridDim == 6 &&
+              WorldChunkGrid.TotalChunks == 36 && WorldChunkGrid.AllChunksMask == ((1UL << 36) - 1UL),
+              "390m 6x6 world grid");
+        for (int i = 0; i < 36; i++)
         {
-            var corner = new Vec3(-130 + 65 * (i % 4), -8, -130 + 65 * (i / 4));
+            int ix = i % 6, iz = i / 6;
+            var corner = new Vec3(-195 + 65 * ix, -8, -195 + 65 * iz);
             int x, z;
-            Check(WorldChunkGrid.GetChunkCoords(corner, out x, out z) == i && x == i % 4 && z == i / 4,
+            Check(WorldChunkGrid.GetChunkCoords(corner, out x, out z) == i && x == ix && z == iz,
                   "inclusive chunk boundary " + i);
             corner.x += 64.99f;
             corner.z += 64.99f;
             corner.y = 15;
-            int mask = WorldChunkGrid.ComputeActiveChunkMask(corner);
-            Check(mask == masks[i] && WorldChunkGrid.IsChunkActive(mask, i), "neighbor mask chunk " + i);
+            ulong expectedMask = 0UL;
+            for (int dz = -1; dz <= 1; dz++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (ix + dx >= 0 && ix + dx < 6 && iz + dz >= 0 && iz + dz < 6)
+                        expectedMask |= 1UL << ((iz + dz) * 6 + (ix + dx));
+            ulong mask = WorldChunkGrid.ComputeActiveChunkMask(corner);
+            Check(mask == expectedMask && WorldChunkGrid.IsChunkActive(mask, i), "neighbor mask chunk " + i);
         }
-        Check(WorldChunkGrid.GetChunkIndex(new Vec3(-131, 0, -131)) == 0 &&
-              WorldChunkGrid.GetChunkIndex(new Vec3(130, 0, 130)) == 15, "clamped map edges");
-        Check(!WorldChunkGrid.IsChunkActive(-1, -1) && !WorldChunkGrid.IsChunkActive(-1, 16) &&
-              !WorldChunkGrid.IsChunkActive(masks[0], 15), "inactive and invalid chunks");
+        Check(WorldChunkGrid.GetChunkIndex(new Vec3(-196, 0, -196)) == 0 &&
+              WorldChunkGrid.GetChunkIndex(new Vec3(195, 0, 195)) == 35, "clamped 390m map edges");
+        Check(WorldChunkGrid.GetLegacy260ChunkIndex(new Vec3(-130, 0, -130)) == 0 &&
+              WorldChunkGrid.GetLegacy260ChunkIndex(new Vec3(129, 0, 129)) == 15, "legacy 260m chunk helper");
+        Check(!WorldChunkGrid.IsChunkActive(ulong.MaxValue, -1) && !WorldChunkGrid.IsChunkActive(ulong.MaxValue, 36) &&
+              !WorldChunkGrid.IsChunkActive(WorldChunkGrid.ComputeActiveChunkMask(new Vec3(-195, 0, -195)), 35),
+              "inactive and invalid chunks");
         var landmarks = new[] { Hub, new Vec3(0, 0, -50), new Vec3(-85, 0, 0), new Vec3(85, 4.5f, 5),
             new Vec3(-85, 0, 90), new Vec3(90, -8, 90), new Vec3(0, 2.5f, 0) };
         var labels = new HashSet<string>();
@@ -396,8 +418,8 @@ static class Phase3Rules
         {
             int i = template.parts.Count;
             var p = Part(i + 1000, random.Next(1, 9));
-            p.position = new Vec3((float)random.NextDouble()*260-130, random.Next(-8, 12),
-                                  (float)random.NextDouble()*260-130);
+            p.position = new Vec3((float)random.NextDouble()*390-195, random.Next(-8, 12),
+                                  (float)random.NextDouble()*390-195);
             if (i <= 47) p.position = new Vec3(-130 + (i-15)*8.125f, 0, -65);
             p.chunkIndex = WorldChunkGrid.GetChunkIndex(p.position);
             p.zoneId = 1 + i%6;
@@ -442,9 +464,9 @@ static class Phase3Rules
 
         var grid = new Phase3PartGrid(run.parts.Count);
         grid.Build(run.parts);
-        Check(Phase3PartGrid.CellSize == 8.125f && grid.cellHead.Length == 1024 &&
-              Phase3PartGrid.Coord(-131) == 0 && Phase3PartGrid.Coord(130) == 31 &&
-              Phase3PartGrid.Coord(0) == 16, "32-square grid boundaries");
+        Check(Phase3PartGrid.GridSize == 48 && Phase3PartGrid.CellSize == 8.125f && grid.cellHead.Length == 2304 &&
+              Phase3PartGrid.Coord(-196) == 0 && Phase3PartGrid.Coord(195) == 47 &&
+              Phase3PartGrid.Coord(0) == 24, "48-square grid boundaries");
         int[] linked = new int[run.parts.Count];
         foreach (int first in grid.cellHead)
             for (int i = first; i >= 0; i = grid.partNext[i]) linked[i]++;
@@ -453,7 +475,7 @@ static class Phase3Rules
         for (int k = 0; k < 90; k++)
         {
             var center = k < 33 ? run.parts[15+k].position :
-                new Vec3(random.Next(-142,143), random.Next(-9,10), random.Next(-142,143));
+                new Vec3(random.Next(-205,206), random.Next(-9,10), random.Next(-205,206));
             float radius = radii[k%radii.Length], r2 = radius*radius;
             int count = grid.Query(center,radius,true);
             int j = 0;
@@ -470,10 +492,10 @@ static class Phase3Rules
             for (int i = 1; i < count; i++) equal &= grid.matches[i-1] < grid.matches[i];
             Check(equal, "no grid misses or reordered ties " + k);
         }
-        run.parts[9838].position = new Vec3(-130, 5, 130);
+        run.parts[9838].position = new Vec3(-195, 5, 195);
         grid.Build(run.parts);
         run.parts[9838].position.y -= 4;
-        int nFound = grid.Query(new Vec3(-130, 1, 130), 0);
+        int nFound = grid.Query(new Vec3(-195, 1, 195), 0);
         Check(Array.IndexOf(grid.matches, 9838, 0, nFound) >= 0, "rebuild after new run and vertical settling");
 
         var active = new Phase3StatusList(run.parts.Count);
@@ -574,8 +596,8 @@ static class Phase3Rules
         var eBonus = new Phase3Economy { wallet = 500000 };
         Check(eBonus.BuyVehicle(vBonus), "buy mech for cargo bonus test");
         vBonus.ApplyCargoCapacityBonus(true);
-        Check(vBonus.cargo.capacitySlots == 288 && vBonus.IsValid(true) && !vBonus.IsValid(false), "cargo perk +20% tier 0");
-        Check(eBonus.BuyVehicleCargoUpgrade(vBonus, true) && vBonus.cargo.capacitySlots == 540 && vBonus.IsValid(true), "cargo perk +20% tier 1");
+        Check(vBonus.cargo.capacitySlots == 312 && vBonus.IsValid(true) && !vBonus.IsValid(false), "cargo perk +20% tier 0");
+        Check(eBonus.BuyVehicleCargoUpgrade(vBonus, true) && vBonus.cargo.capacitySlots == 720 && vBonus.IsValid(true), "cargo perk +20% tier 1");
         Check(Phase3Catalog.AcidGadgetSourceLevel == 3, "acid gadget fixed source level");
     }
 
@@ -611,7 +633,7 @@ static class Phase3Rules
         s.groundPiles.Add(pile);
         Check(s.Validate(template), "full ground yield");
         Check(BatchTransferService.TryTransfer(pile.stock, e.bag, ref s.nextBatchId) == 12 &&
-              e.SellInventory(e.bag) == 12 && e.soldBaseValue == 120 && e.soldBonusValue == 6, "first sale");
+              e.SellInventory(e.bag) == 12 && e.soldBaseValue == 120 && e.soldBonusValue == 3, "first sale");
         for (int i = 0; i < 3; i++)
         {
             var v = s.vehicles[i];
@@ -621,9 +643,9 @@ static class Phase3Rules
         Check(s.vehicles[1].CompressCargo(ref s.nextBatchId) == 1 && s.Validate(template), "saved compressed cargo");
         for (int i = 0; i < s.drones.Count; i++) s.drones[i].position = p.position;
         int bag, vehicle, drones;
-        HaulerDroneService.RunSameFrameCollection(p.position, 2, e.bag, false, Hub, 0, null, s.drones, s.groundPiles,
+        Phase3DroneService.RunSameFrameCollection(p.position, 2, e.bag, false, Hub, 0, null, s.drones, s.groundPiles,
             Hub, ref s.nextBatchId, out bag, out vehicle, out drones);
-        Check(bag == 12 && vehicle == 0 && drones == 32 && pile.stock.TotalRawCount == 8, "four returning drones and bag");
+        Check(bag == 12 && vehicle == 0 && drones == 96 && pile.stock.TotalRawCount == 8, "four returning 24-slot drones and bag");
         Check(CompressionService.CollapseLoosePiles(s.groundPiles, p.position, 5, ref s.nextBatchId, ref s.nextPileId) == 1 &&
               CompressionService.CollapseLoosePiles(s.groundPiles, p.position, 5, ref s.nextBatchId, ref s.nextPileId) == 0,
               "black hole leaves existing compressed pile unchanged");
@@ -666,7 +688,10 @@ static class Phase3Rules
             Check(!bad.Validate(template), "reject " + label);
         };
         reject("wrong schema", x => x.schemaVersion = 2);
-        reject("out of bounds", x => x.playerPos.z = 140);
+        reject("out of bounds", x => x.playerPos.z = 198);
+        var edgePlayer = Decode(payload);
+        edgePlayer.playerPos.z = 196;
+        Check(edgePlayer.Validate(template), "accept 196m within 197m expanded bound");
         reject("missing part", x => x.parts.RemoveAt(4));
         reject("reordered parts", x => x.parts.Reverse());
         reject("moved part horizontally", x => x.parts[13].position.x += 1);
@@ -695,8 +720,12 @@ static class Phase3Rules
         reject("duplicate pile", x => x.groundPiles[0].pileId = x.groundPiles[1].pileId);
         reject("missing drone", x => x.drones.RemoveAt(0));
         reject("duplicate drone", x => x.drones[3].droneId = x.drones[0].droneId);
-        reject("idle drone carries cargo", x => x.drones[0].phase = DronePhase.Idle);
-        reject("excess gadget", x => x.economy.gadgetCounts[3] = 3);
+        var seekingCarry = Decode(payload);
+        seekingCarry.drones[0].phase = DronePhase.Seeking;
+        Check(seekingCarry.Validate(template), "seeking drone carrying cargo allowed in phase 3 sweep");
+        reject("invalid drone sweep wait", x => x.drones[0].sweepWaitSeconds = 5.1f);
+        reject("forged drone cargo capacity", x => x.drones[0].cargo.capacitySlots = 8);
+        reject("excess gadget", x => x.economy.gadgetCounts[3] = Phase3Catalog.MaxCarryPerConsumable + 1);
         reject("unknown C4 target", x => x.activeC4s[0].targetPartId = 9999);
         reject("invalid C4 fuse", x => x.activeC4s[0].remainingFuse = -1);
         reject("batch counter reuse", x => x.nextBatchId--);
@@ -817,5 +846,616 @@ static class Phase3Rules
             File.Delete(storage.BackupPath);
             Directory.Delete(dir);
         }
+    }
+
+    static Phase3SaveSnapshot SnapshotFromCatalog(Phase3WorldCatalogData cat, int prefixCount = -1, bool legacy260Chunks = false)
+    {
+        int count = prefixCount > 0 ? prefixCount : cat.template.Count;
+        var s = new Phase3SaveSnapshot { playerPos = Hub };
+        for (int i = 0; i < 3; i++) s.vehicles.Add(Vehicle(i));
+        s.parts.Capacity = count;
+        for (int i = 0; i < count; i++)
+        {
+            var fp = Phase3SaveSnapshot.FreshPart(cat.template[i]);
+            if (legacy260Chunks) fp.chunkIndex = WorldChunkGrid.GetLegacy260ChunkIndex(fp.position);
+            s.parts.Add(fp);
+        }
+        Array.Copy(cat.group0Ids, s.titan.group0Ids, 3);
+        Array.Copy(cat.group1Ids, s.titan.group1Ids, 3);
+        Array.Copy(cat.group2Ids, s.titan.group2Ids, 3);
+        Array.Copy(cat.group3Ids, s.titan.group3Ids, 3);
+        s.titan.corePartId = cat.corePartId;
+        s.titan.Bind(s.parts);
+        return s;
+    }
+
+    static void ArenaAndCatalogParity()
+    {
+        Check(WorldChunkGrid.WorldSize == 390f && WorldChunkGrid.GridDim == 6 &&
+              WorldChunkGrid.TotalChunks == 36 && WorldChunkGrid.AllChunksMask == ((1UL << 36) - 1UL) &&
+              Phase3PartGrid.GridSize == 48 && Phase3PartGrid.CellSize == 8.125f,
+              "arena and spatial grid constants");
+
+        var catA = Phase3WorldCatalog.BuildCatalog();
+        var catB = Phase3WorldCatalog.BuildCatalog();
+        int n = catA.template.Count;
+        Check(n > Phase3WorldCatalog.PrefixV2PartCount && n == 27846 &&
+              catB.template.Count == n && catA.placements.Length == n && catB.placements.Length == n,
+              "expanded catalog count (" + n + ") and deterministic length");
+
+        for (int i = 0; i < n; i++)
+        {
+            var a = catA.template[i];
+            var b = catB.template[i];
+            var pa = catA.placements[i];
+            var pb = catB.placements[i];
+            if (a.id != i + 1 || a.id != b.id || a.parentObjectId != b.parentObjectId ||
+                a.zoneId != b.zoneId || a.requiredToolLevel != b.requiredToolLevel ||
+                a.maxHp != b.maxHp || a.pieces != b.pieces || a.unitPrice != b.unitPrice ||
+                a.chunkIndex != b.chunkIndex || a.chunkIndex != WorldChunkGrid.GetChunkIndex(a.position) ||
+                Vec3.SqrDistance(a.position, b.position) > 0f ||
+                pa.prefabKind != pb.prefabKind || pa.scale != pb.scale || pa.yawDeg != pb.yawDeg)
+            {
+                Check(false, "catalog determinism / chunk parity mismatch at index " + i);
+            }
+        }
+        Check(true, "catalog deterministic parity and 6x6 chunkIndex across all " + n + " parts");
+
+        long sumHp1 = 0, sumPcs1 = 0, sumPrice1 = 0;
+        for (int i = 0; i < Phase3WorldCatalog.PrefixV1PartCount; i++)
+        {
+            var p = catA.template[i];
+            sumHp1 += p.maxHp;
+            sumPcs1 += p.pieces;
+            sumPrice1 += p.unitPrice;
+        }
+        var lastV1 = catA.template[Phase3WorldCatalog.PrefixV1PartCount - 1];
+        Check(sumHp1 == 16554062L && sumPcs1 == 47227L && sumPrice1 == 727247L &&
+              lastV1.id == 9839 && lastV1.parentObjectId == 9000 && lastV1.zoneId == 6 &&
+              lastV1.requiredToolLevel == 8 && lastV1.maxHp == 450000 && lastV1.pieces == 40 && lastV1.unitPrice == 4000,
+              "1..9839 prefix checksum and final record parity");
+
+        long sumHp2 = sumHp1, sumPcs2 = sumPcs1, sumPrice2 = sumPrice1;
+        for (int i = Phase3WorldCatalog.PrefixV1PartCount; i < Phase3WorldCatalog.PrefixV2PartCount; i++)
+        {
+            var p = catA.template[i];
+            sumHp2 += p.maxHp;
+            sumPcs2 += p.pieces;
+            sumPrice2 += p.unitPrice;
+        }
+        var lastV2 = catA.template[Phase3WorldCatalog.PrefixV2PartCount - 1];
+        Check(sumHp2 == 22406778L && sumPcs2 == 70793L && sumPrice2 == 1046135L &&
+              lastV2.id == 16462 && lastV2.parentObjectId == 4281 && lastV2.zoneId == 5 &&
+              lastV2.requiredToolLevel == 7 && lastV2.maxHp == 8200 && lastV2.pieces == 8 && lastV2.unitPrice == 410,
+              "1..16462 prefix checksum and final record parity");
+
+        bool zonesAligned = true;
+        bool expPropsValid = true;
+        for (int i = Phase3WorldCatalog.PrefixV2PartCount; i < n; i++)
+        {
+            var p = catA.template[i];
+            if (p.zoneId != (int)WorldChunkGrid.GetZoneAt(p.position)) zonesAligned = false;
+            if (catA.placements[i].prefabKind >= Phase3WorldCatalog.ScrapPrefabCount ||
+                p.unitPrice < 1 || p.unitPrice > 10000 || p.pieces < 3 || p.maxHp <= 0)
+                expPropsValid = false;
+        }
+        Check(zonesAligned && expPropsValid, "expansion zone alignment and LOD2 scrap prefab parity");
+
+        var freshFull = SnapshotFromCatalog(catA);
+        Check(freshFull.Validate(catA.template), "full expanded catalog snapshot validates cleanly");
+
+        // Full 7-gate CheckProgression closure across T1..T5 (0 perks, 0 sorting, 0 grants)
+        long[] gateRevenue = new long[8];
+        for (int i = 0; i < n; i++)
+        {
+            var p = catA.template[i];
+            if (p.zoneId <= 5 && !p.isLocked && p.requiredToolLevel >= 1 && p.requiredToolLevel <= 7)
+                gateRevenue[p.requiredToolLevel] += (long)p.pieces * p.unitPrice;
+        }
+        long cumulativeCash = 0;
+        for (int gate = 1; gate <= 7; gate++)
+        {
+            cumulativeCash += gateRevenue[gate];
+            long nextToolPrice = Phase3Catalog.Tools[gate].price;
+            Check(cumulativeCash >= nextToolPrice,
+                  "7-gate progression closure at Lv." + (gate + 1) + " (" + cumulativeCash + " >= " + nextToolPrice + ")");
+            cumulativeCash -= nextToolPrice;
+        }
+
+        // 4-5 hour playthrough pacing validation (Act 1..8)
+        var actMinutes = new float[8];
+        float estMinutes = Phase3PlaythroughPacing.EstimateMinutes(catA.template, actMinutes);
+        float estHours = Phase3PlaythroughPacing.EstimateHours(catA.template);
+        Check(estMinutes >= 240f && estMinutes <= 300f &&
+              estHours >= 4.0f && estHours <= 5.0f &&
+              Math.Abs(estMinutes - Phase3PlaythroughPacing.EstimateMinutes(catA.template)) < 0.01f,
+              "playthrough pacing calibrated to 4-5h (" + estMinutes.ToString("F2") + "m / " + estHours.ToString("F2") + "h)");
+        for (int act = 0; act < 8; act++)
+        {
+            Check(actMinutes[act] >= 10f,
+                  "Act " + (act + 1) + " pacing >= 10m (" + actMinutes[act].ToString("F2") + "m)");
+        }
+    }
+
+    static Phase3SaveSnapshot BuildLegacyPrefixSave(Phase3WorldCatalogData cat, int prefixCount, bool withCargoPerk)
+    {
+        var s = SnapshotFromCatalog(cat, prefixCount, true);
+        s.playerPos = new Vec3(-82f, 0f, 18f);
+        s.economy.bagTier = 3;
+        s.economy.bag = new BatchInventory(Phase3Catalog.LegacyBagCapacities[3]);
+        s.economy.highestToolLevel = 3;
+        s.equippedToolIndex = 2;
+
+        if (withCargoPerk)
+        {
+            s.runSeed = 202600;
+            s.perks.seed = 202600;
+        }
+
+        int[] legacyVehicleTiers = { 1, 2, 0 };
+        for (int i = 0; i < 3; i++)
+        {
+            var v = s.vehicles[i];
+            v.owned = true;
+            v.cargoTier = legacyVehicleTiers[i];
+            int legacyBase = VehicleCatalog.LegacyCargoCapacities[i][v.cargoTier];
+            int legacyCap = withCargoPerk ? (legacyBase * 120) / 100 : legacyBase;
+            v.cargo = new BatchInventory(legacyCap);
+            v.position = new Vec3(-40f + i * 25f, 0f, 10f);
+            v.yawDegrees = 35f + i * 15f;
+        }
+
+        s.economy.ownedDrones = 2;
+        s.drones.Add(new HaulerDroneState
+        {
+            droneId = 1, phase = DronePhase.Idle, position = new Vec3(-80f, 2f, 18f),
+            cargo = new BatchInventory(Phase3Catalog.LegacyDroneCargoCapacity)
+        });
+        s.drones.Add(new HaulerDroneState
+        {
+            droneId = 2, phase = DronePhase.Returning, returnRemainingSeconds = 12f,
+            position = new Vec3(-40f, 4f, -30f),
+            cargo = new BatchInventory(Phase3Catalog.LegacyDroneCargoCapacity)
+        });
+        s.nextDroneId = 3;
+
+        // Break real prefix parts and account every piece across sold + bag + drone
+        int[] breakIndices = prefixCount > 10000 ? new[] { 0, 500, 10000 } : new[] { 0, 500 };
+        int bagTarget = 0;
+        for (int b = 0; b < breakIndices.Length; b++)
+        {
+            var part = s.parts[breakIndices[b]];
+            int dropped = part.ApplyHit(s.economy.highestToolLevel, part.maxHp + 10f, DamageType.Blunt, DamageSourceKind.ToolNormal, false);
+            if (b == 0)
+            {
+                s.economy.bag.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, dropped, part.unitPrice, false));
+                bagTarget = dropped;
+            }
+            else if (b == 1)
+            {
+                s.drones[1].cargo.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, dropped, part.unitPrice, false));
+            }
+            else
+            {
+                var tmp = new BatchInventory(64);
+                tmp.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, dropped, part.unitPrice, false));
+                s.economy.SellInventory(tmp);
+            }
+        }
+        if (prefixCount <= 10000)
+        {
+            // Ensure firstSaleGranted == true for 9839 prefix as well
+            var extraPart = s.parts[1];
+            int extraDrop = extraPart.ApplyHit(1, extraPart.maxHp + 1f, DamageType.Blunt, DamageSourceKind.ToolNormal, false);
+            var tmp = new BatchInventory(64);
+            tmp.batches.Add(ScrapBatch.CreateLoose(s.nextBatchId++, extraDrop, extraPart.unitPrice, false));
+            s.economy.SellInventory(tmp);
+        }
+        Check(bagTarget > 0, "legacy prefix test setup broke starter part");
+
+        s.economy.spentTotal = 50000;
+        s.economy.startingGrant = s.economy.wallet + s.economy.spentTotal - s.economy.soldBaseValue - s.economy.soldBonusValue;
+        if (s.economy.startingGrant < 0)
+        {
+            s.economy.wallet += -s.economy.startingGrant;
+            s.economy.startingGrant = 0;
+        }
+        s.perks.EvaluateMilestones(true, s.ComputeClearRatio());
+        if (withCargoPerk) Check(s.perks.Choose(2) && s.perks.HasVehicleCargoBonus, "legitimate cargo perk draft");
+        return s;
+    }
+
+    static void RealPrefixMigrationAndTamper()
+    {
+        var cat = Phase3WorldCatalog.BuildCatalog();
+
+        int[] prefixSizes = { Phase3WorldCatalog.PrefixV1PartCount, Phase3WorldCatalog.PrefixV2PartCount };
+        bool[] perkFlags = { false, true };
+        for (int idx = 0; idx < prefixSizes.Length; idx++)
+        {
+            int prefixCount = prefixSizes[idx];
+            bool withCargoPerk = perkFlags[idx];
+            var legacy = BuildLegacyPrefixSave(cat, prefixCount, withCargoPerk);
+            string json = Encode(legacy);
+            var migrated = Decode(json);
+            migrated.titan.Bind(migrated.parts);
+
+            Check(migrated.TryExpandFromPrefix(cat.template),
+                  "real legacy prefix expansion " + prefixCount + " -> " + cat.template.Count);
+            Check(migrated.parts.Count == cat.template.Count, "expanded part count " + prefixCount);
+            Check(migrated.parts[0].chunkIndex == cat.template[0].chunkIndex &&
+                  migrated.parts[prefixCount - 1].chunkIndex == cat.template[prefixCount - 1].chunkIndex,
+                  "legacy 4x4 chunkIndex remapped to 6x6 for " + prefixCount);
+            Check(migrated.economy.bag.capacitySlots == Phase3Catalog.BagCapacities[3],
+                  "legacy bag capacity upgraded to 104");
+            int expectedTrikeCap = withCargoPerk ? (220 * 120) / 100 : 220;
+            int expectedMechCap = withCargoPerk ? (1200 * 120) / 100 : 1200;
+            int expectedSkiffCap = withCargoPerk ? (480 * 120) / 100 : 480;
+            Check(migrated.vehicles[0].cargo.capacitySlots == expectedTrikeCap &&
+                  migrated.vehicles[1].cargo.capacitySlots == expectedMechCap &&
+                  migrated.vehicles[2].cargo.capacitySlots == expectedSkiffCap,
+                  "legacy vehicle capacities upgraded losslessly " + prefixCount);
+            Check(migrated.drones[0].cargo.capacitySlots == 24 && migrated.drones[1].cargo.capacitySlots == 24,
+                  "legacy 8-slot drones upgraded to 24-slot");
+            Check(Vec3.SqrDistance(migrated.playerPos, legacy.playerPos) == 0f &&
+                  Vec3.SqrDistance(migrated.vehicles[1].position, legacy.vehicles[1].position) == 0f &&
+                  migrated.economy.wallet == legacy.economy.wallet &&
+                  migrated.economy.highestToolLevel == legacy.economy.highestToolLevel &&
+                  migrated.parts[0].hp == 0f && migrated.parts[prefixCount].hp == cat.template[prefixCount].maxHp,
+                  "coordinates, wallet, tools, perks, and cleared progress preserved " + prefixCount);
+            Check(migrated.Validate(cat.template), "migrated save passes full Validate " + prefixCount);
+        }
+
+        // Tamper resistance during UpgradeLegacyCapacities + TryExpandFromPrefix
+        var baseLegacy = BuildLegacyPrefixSave(cat, Phase3WorldCatalog.PrefixV2PartCount, false);
+        string baseLegacyJson = Encode(baseLegacy);
+
+        var forgedBag = Decode(baseLegacyJson);
+        forgedBag.economy.bag.capacitySlots = Phase3Catalog.LegacyBagCapacities[3] + 1;
+        forgedBag.UpgradeLegacyCapacities();
+        Check(forgedBag.economy.bag.capacitySlots == Phase3Catalog.LegacyBagCapacities[3] + 1 &&
+              !forgedBag.TryExpandFromPrefix(cat.template), "forged legacy bag capacity rejected");
+
+        var forgedDrone = Decode(baseLegacyJson);
+        forgedDrone.drones[0].cargo.capacitySlots = Phase3Catalog.LegacyDroneCargoCapacity + 1;
+        forgedDrone.UpgradeLegacyCapacities();
+        Check(forgedDrone.drones[0].cargo.capacitySlots == Phase3Catalog.LegacyDroneCargoCapacity + 1 &&
+              !forgedDrone.TryExpandFromPrefix(cat.template), "forged legacy drone capacity rejected");
+
+        var forgedVehicle = Decode(baseLegacyJson);
+        forgedVehicle.vehicles[1].cargo.capacitySlots = VehicleCatalog.LegacyCargoCapacities[1][2] + 1;
+        Check(!forgedVehicle.TryExpandFromPrefix(cat.template), "forged legacy vehicle capacity rejected");
+
+        var forgedGadget = Decode(baseLegacyJson);
+        forgedGadget.economy.gadgetCounts[0] = Phase3Catalog.MaxCarryPerConsumable + 1;
+        Check(!forgedGadget.TryExpandFromPrefix(cat.template), "forged gadget count > 5 rejected");
+
+        var validGadget = Decode(baseLegacyJson);
+        validGadget.economy.gadgetCounts[0] = Phase3Catalog.MaxCarryPerConsumable;
+        Check(validGadget.TryExpandFromPrefix(cat.template), "gadget count == 5 accepted");
+
+        var oobPos = SnapshotFromCatalog(cat);
+        oobPos.playerPos = new Vec3(0f, 0f, 197.1f);
+        Check(!oobPos.Validate(cat.template), "playerPos > 197f rejected");
+        oobPos.playerPos = new Vec3(-196f, 0f, 196f);
+        Check(oobPos.Validate(cat.template), "playerPos within 197f accepted");
+    }
+
+    static void Phase3DroneOverhaul()
+    {
+        Check(Phase3DroneService.DroneCargoCapacity == 24 &&
+              Phase3DroneService.MinReturnSeconds == 3.5f &&
+              Phase3DroneService.MaxReturnSeconds == 12.0f &&
+              Phase3DroneService.SweepWaitTimeoutSeconds == 1.8f &&
+              Phase3DroneService.AutoCompressSlotThreshold == 18,
+              "Phase 3 drone constants");
+
+        // HaulerDroneState.IsValid(phase3Mode) vs Phase 2 mode
+        var d3 = new HaulerDroneState
+        {
+            droneId = 1, phase = DronePhase.Seeking, position = new Vec3(0, 0, 0),
+            cargo = new BatchInventory(24)
+        };
+        d3.cargo.batches.Add(ScrapBatch.CreateLoose(101, 4, 10, false));
+        Check(d3.IsValid(true) && !d3.IsValid(false) && !d3.Valid, "24-slot Seeking drone valid only in phase3Mode");
+        d3.sweepWaitSeconds = 5.1f;
+        Check(!d3.IsValid(true), "sweepWaitSeconds > 5 rejected");
+        d3.sweepWaitSeconds = 0f;
+
+        var d2 = new HaulerDroneState { droneId = 1, phase = DronePhase.Idle, cargo = new BatchInventory(8) };
+        Check(d2.Valid && !d2.IsValid(true), "8-slot Phase 2 drone preserved");
+
+        // Multi-pile sweep: picks 4-piece pile1 and stays Seeking for pile2, then returns after 1.8s wait
+        var drones = new List<HaulerDroneState>
+        {
+            new HaulerDroneState { droneId = 1, phase = DronePhase.Idle, position = new Vec3(0, 0, 0), cargo = new BatchInventory(24) }
+        };
+        var piles = new List<GroundPile2>
+        {
+            new GroundPile2 { pileId = 1, position = new Vec3(0.5f, 0, 0) },
+            new GroundPile2 { pileId = 2, position = new Vec3(6f, 0, 0) }
+        };
+        piles[0].stock.batches.Add(ScrapBatch.CreateLoose(201, 4, 10, false));
+        piles[1].stock.batches.Add(ScrapBatch.CreateLoose(202, 4, 15, false));
+
+        int nextBatch = 300;
+        int pPicked, vPicked, dPicked;
+        Phase3DroneService.RunSameFrameCollection(new Vec3(0, 0, 0), 0f, null, false, Hub, 0f, null,
+            drones, piles, Hub, false, ref nextBatch, out pPicked, out vPicked, out dPicked);
+        Check(dPicked == 4 && piles.Count == 1 && drones[0].phase == DronePhase.Seeking &&
+              drones[0].targetPileId == 2 && drones[0].cargo.TotalRawCount == 4,
+              "drone stays Seeking for nearby pile2 after small 4-piece pickup");
+
+        // Move to pile2 and collect
+        drones[0].position = piles[0].position;
+        Phase3DroneService.RunSameFrameCollection(new Vec3(0, 0, 0), 0f, null, false, Hub, 0f, null,
+            drones, piles, Hub, false, ref nextBatch, out pPicked, out vPicked, out dPicked);
+        Check(dPicked == 4 && piles.Count == 0 && drones[0].phase == DronePhase.Seeking &&
+              drones[0].cargo.TotalRawCount == 8, "drone keeps sweeping after second small pile");
+
+        // Wait timeout 1.8s triggers Returning
+        var econ = new Phase3Economy();
+        Phase3DroneService.TickDrones(drones, 1.0f, new Vec3(0, 0, 0), Hub, piles, econ, 0, false);
+        Check(drones[0].phase == DronePhase.Seeking && drones[0].sweepWaitSeconds >= 0.99f,
+              "drone waits before 1.8s sweep timeout");
+        Phase3DroneService.TickDrones(drones, 0.9f, new Vec3(0, 0, 0), Hub, piles, econ, 0, false);
+        Check(drones[0].phase == DronePhase.Returning &&
+              drones[0].returnRemainingSeconds >= 3.5f && drones[0].returnRemainingSeconds <= 12.0f,
+              "sweepWaitSeconds >= 1.8s triggers fast Hub return in [3.5s, 12.0s]");
+
+        // Deliver to Hub
+        Phase3DroneService.TickDrones(drones, drones[0].returnRemainingSeconds + 0.1f, new Vec3(0, 0, 0), Hub, piles, econ, 0, false);
+        Check(drones[0].phase == DronePhase.Idle && econ.soldRawCount == 8 && econ.wallet == 100,
+              "fast return completes Hub sale");
+
+        // Auto-compression at UsedSlots >= 18
+        var compPile = new GroundPile2 { pileId = 3, position = new Vec3(0.4f, 0, 0) };
+        compPile.stock.batches.Add(ScrapBatch.CreateLoose(nextBatch++, 10, 10, false));
+        compPile.stock.batches.Add(ScrapBatch.CreateLoose(nextBatch++, 10, 20, false));
+        piles.Add(compPile);
+        drones[0].position = new Vec3(0, 0, 0);
+        Phase3DroneService.RunSameFrameCollection(new Vec3(0, 0, 0), 0f, null, false, Hub, 0f, null,
+            drones, piles, Hub, false, ref nextBatch, out pPicked, out vPicked, out dPicked);
+        Check(dPicked == 20 && drones[0].cargo.TotalRawCount == 20 && drones[0].cargo.UsedSlots == 10 &&
+              drones[0].phase == DronePhase.Returning,
+              "auto-compression at UsedSlots >= 18 shrinks 20 slots to 10 and returns");
+
+        // Fast return clamping & fleet scaling
+        Check(Phase3DroneService.ComputeReturnDuration(Hub, Hub, 1, false) == 3.5f &&
+              Phase3DroneService.ComputeReturnDuration(new Vec3(-190, 0, 190), Hub, 1, false) == 12.0f,
+              "return duration clamped to [3.5s, 12.0s]");
+        float midDur = Phase3DroneService.ComputeReturnDuration(new Vec3(0, 0, -35), Hub, 1, false);
+        Check(midDur > 3.5f && midDur < 12.0f, "intermediate return duration scales cleanly");
+        float[] expSpeeds = { 18f, 22f, 26f, 30f };
+        float[] expRadii = { 28f, 36f, 46f, 60f };
+        for (int f = 1; f <= 4; f++)
+        {
+            Check(Math.Abs(Phase3DroneService.GetCruiseSpeed(f, false) - expSpeeds[f - 1]) < 0.001f &&
+                  Math.Abs(Phase3DroneService.GetCruiseSpeed(f, true) - expSpeeds[f - 1] * 1.35f) < 0.001f &&
+                  Math.Abs(Phase3DroneService.GetSearchRadius(f) - expRadii[f - 1]) < 0.001f,
+                  "fleet speed and radius scaling " + f);
+        }
+
+        // ComputeAssistDps & FindAssistTargetIndex (skips locked parts, Titan Core, and high-hardness parts)
+        Check(Phase3DroneService.ComputeAssistDps(0, 5, false) == 0f, "zero drones -> zero assist DPS");
+        float dps1 = Phase3DroneService.ComputeAssistDps(1, 1, false);
+        float dps4 = Phase3DroneService.ComputeAssistDps(4, 6, false);
+        float dps4Oc = Phase3DroneService.ComputeAssistDps(4, 6, true);
+        Check(dps1 == 12f && dps4 > dps1 && Math.Abs(dps4Oc - dps4 * 1.35f) < 0.01f,
+              "assist DPS scales with fleet, tool level, and overclock");
+
+        var assistParts = new List<Phase3PartState>
+        {
+            new Phase3PartState { id = 1, requiredToolLevel = 1, maxHp = 100, hp = 100, isLocked = true, position = new Vec3(2, 0, 0) },
+            new Phase3PartState { id = 2, requiredToolLevel = 8, maxHp = 100, hp = 100, isTitanCore = true, position = new Vec3(3, 0, 0) },
+            new Phase3PartState { id = 3, requiredToolLevel = 5, maxHp = 100, hp = 100, position = new Vec3(4, 0, 0) },
+            new Phase3PartState { id = 4, requiredToolLevel = 2, maxHp = 100, hp = 100, position = new Vec3(10, 0, 0) },
+            new Phase3PartState { id = 5, requiredToolLevel = 1, maxHp = 100, hp = 100, position = new Vec3(5, 0, 0) }
+        };
+        var assistGrid = new Phase3PartGrid(assistParts.Count);
+        assistGrid.Build(assistParts);
+        Check(Phase3DroneService.FindAssistTargetIndex(new Vec3(0, 0, 0), 0, 8, assistParts, assistGrid) == 2 &&
+              Phase3DroneService.FindAssistTargetIndex(new Vec3(0, 0, 0), 1, 8, assistParts, assistGrid) == 2 &&
+              Phase3DroneService.FindAssistTargetIndex(new Vec3(0, 0, 0), 2, 3, assistParts, assistGrid) == 4 &&
+              Phase3DroneService.FindAssistTargetIndex(new Vec3(0, 0, 0), 3, 3, assistParts, assistGrid) == 3,
+              "FindAssistTargetIndex skips locked, Titan Core, and too-hard targets");
+    }
+
+    static void ProgressiveDeltasAndPerks()
+    {
+        // Strictly increasing deltas on BagCapacities, MagnetRadii, SortingPercents, and all 3 Vehicles
+        for (int i = 2; i < Phase3Catalog.BagCapacities.Length; i++)
+            Check(Phase3Catalog.BagCapacities[i] - Phase3Catalog.BagCapacities[i - 1] >
+                  Phase3Catalog.BagCapacities[i - 1] - Phase3Catalog.BagCapacities[i - 2],
+                  "bag delta strictly increasing at " + i);
+        for (int i = 2; i < Phase3Catalog.MagnetRadii.Length; i++)
+            Check(Phase3Catalog.MagnetRadii[i] - Phase3Catalog.MagnetRadii[i - 1] >
+                  Phase3Catalog.MagnetRadii[i - 1] - Phase3Catalog.MagnetRadii[i - 2],
+                  "magnet delta strictly increasing at " + i);
+        for (int i = 2; i < Phase3Catalog.SortingPercents.Length; i++)
+            Check(Phase3Catalog.SortingPercents[i] - Phase3Catalog.SortingPercents[i - 1] >
+                  Phase3Catalog.SortingPercents[i - 1] - Phase3Catalog.SortingPercents[i - 2],
+                  "sorting delta strictly increasing at " + i);
+        int[] expectedSorting = { 0, 3, 8, 15 };
+        var sortEcon = new Phase3Economy { wallet = 50000 };
+        for (int tier = 0; tier < expectedSorting.Length; tier++)
+        {
+            Check(sortEcon.SortingPercent == expectedSorting[tier], "sorting tier " + tier + " percent");
+            sortEcon.bag.batches.Add(ScrapBatch.CreateLoose(10 + tier, 10, 100, false));
+            long bonusBefore = sortEcon.soldBonusValue;
+            sortEcon.SellInventory(sortEcon.bag);
+            Check(sortEcon.soldBonusValue - bonusBefore == expectedSorting[tier] * 10L,
+                  "SellInventory applies " + expectedSorting[tier] + "% sorting bonus");
+            if (tier + 1 < expectedSorting.Length) Check(sortEcon.BuySortingUpgrade(), "buy sorting tier " + (tier + 1));
+        }
+        for (int v = 0; v < 3; v++)
+        {
+            var caps = VehicleCatalog.Specs[v].cargoCapacities;
+            Check(caps[2] - caps[1] > caps[1] - caps[0], "vehicle " + v + " cargo delta strictly increasing");
+        }
+        for (int t = 1; t < Phase3Catalog.Tools.Length; t++)
+        {
+            Check(Phase3Catalog.Tools[t].baseDps > Phase3Catalog.Tools[t - 1].baseDps &&
+                  Phase3Catalog.Tools[t].range > Phase3Catalog.Tools[t - 1].range,
+                  "tool DPS and range strictly increasing at Lv." + (t + 1));
+        }
+
+        // Every rebalanced price <= baseline price (zero existing-save lockout)
+        long[] baseToolPrices = { 0, 1200, 6500, 24000, 78000, 260000, 820000, 2400000 };
+        for (int i = 0; i < 8; i++)
+            Check(Phase3Catalog.Tools[i].price <= baseToolPrices[i], "tool price <= baseline " + i);
+        long[] baseDronePrices = { 3800, 11000, 28000, 68000 };
+        for (int i = 0; i < 4; i++)
+            Check(Phase3Catalog.DronePrices[i] <= baseDronePrices[i], "drone price <= baseline " + i);
+        long[] baseVehiclePrices = { 3200, 45000, 320000 };
+        long[][] baseVehicleCargoPrices =
+        {
+            new long[] { 0, 4500, 16000 },
+            new long[] { 0, 28000, 95000 },
+            new long[] { 0, 105000, 320000 }
+        };
+        for (int i = 0; i < 3; i++)
+        {
+            Check(VehicleCatalog.Specs[i].price <= baseVehiclePrices[i], "vehicle price <= baseline " + i);
+            for (int t = 0; t < VehicleCatalog.Specs[i].cargoUpgradePrices.Length; t++)
+                Check(VehicleCatalog.Specs[i].cargoUpgradePrices[t] <= baseVehicleCargoPrices[i][t],
+                      "vehicle " + i + " cargo upgrade price <= baseline " + t);
+        }
+        long[] baseBagPrices = { 0, 180, 950, 3600, 12000, 42000, 125000 };
+        for (int i = 0; i < Phase3Catalog.BagPrices.Length; i++)
+            Check(Phase3Catalog.BagPrices[i] <= baseBagPrices[i], "bag price <= baseline " + i);
+        long[] baseMagnetPrices = { 0, 320, 1500, 5800, 22000 };
+        for (int i = 0; i < Phase3Catalog.MagnetPrices.Length; i++)
+            Check(Phase3Catalog.MagnetPrices[i] <= baseMagnetPrices[i], "magnet price <= baseline " + i);
+        long[] baseSortingPrices = { 0, 900, 7500, 55000 };
+        for (int i = 0; i < Phase3Catalog.SortingPrices.Length; i++)
+            Check(Phase3Catalog.SortingPrices[i] <= baseSortingPrices[i], "sorting price <= baseline " + i);
+        int[] baseGadgetPrices = { 250, 220, 240, 320 };
+        for (int i = 0; i < Phase2ShopDefs.GadgetPrices.Length; i++)
+            Check(Phase2ShopDefs.GadgetPrices[i] <= baseGadgetPrices[i], "gadget price <= baseline " + i);
+
+        // Buffed Phase3PerkState multipliers & ReplayHistory invariance
+        var pk = new Phase3PerkState();
+        pk.picked[0] = true;
+        Check(Math.Abs(pk.DamageMultiplier - 1.18f) < 0.0001f, "perk 0 damage +18%");
+        pk.picked[14] = true;
+        Check(Math.Abs(pk.DamageMultiplier - 1.32f) < 0.0001f, "perk 0+14 damage +32%");
+        pk.picked[1] = true;
+        Check(Math.Abs(pk.WeakpointDamageMultiplier - 1.15f) < 0.0001f, "perk 1 weakpoint +15%");
+        pk.picked[7] = true;
+        Check(Math.Abs(pk.SingularityRadiusMultiplier - 1.20f) < 0.0001f &&
+              Math.Abs(pk.PickupRadiusMultiplier - 1.0f) < 0.0001f, "perk 7 singularity +20% isolated");
+        pk.picked[8] = true;
+        Check(Math.Abs(pk.MoveSpeedMultiplier - 1.08f) < 0.0001f, "perk 8 move +8%");
+        pk.picked[9] = true;
+        Check(Math.Abs(pk.MoveSpeedMultiplier - 1.16f) < 0.0001f, "perk 8+9 move +16%");
+        pk.picked[10] = true;
+        Check(Math.Abs(pk.PickupRadiusMultiplier - 1.12f) < 0.0001f, "perk 10 pickup +12%");
+        pk.picked[11] = true;
+        Check(Math.Abs(pk.PickupRadiusMultiplier - 1.24f) < 0.0001f, "perk 10+11 pickup +24%");
+        pk.picked[12] = true;
+        Check(Math.Abs(pk.CooldownMultiplier - 0.90f) < 0.0001f, "perk 12 cooldown -10%");
+        pk.picked[13] = true;
+        Check(Math.Abs(pk.CooldownMultiplier - 0.80f) < 0.0001f, "perk 12+13 cooldown -20%");
+    }
+
+    static void StackCollapseAndGroundSupport()
+    {
+        // Elevated-deck gating in GetGroundSupportY (ground Y=0 under elevated decks never snaps up!)
+        Check(Phase3WorldCatalog.GetGroundSupportY(80f, 20f, 0f) == 0f &&
+              Phase3WorldCatalog.GetGroundSupportY(80f, 20f, 4.34f) == 0f &&
+              Phase3WorldCatalog.GetGroundSupportY(80f, 20f, 4.35f) == 4.5f &&
+              Phase3WorldCatalog.GetGroundSupportY(80f, 20f, 4.5f) == 4.5f,
+              "T3_UpperDeck elevated-deck gating");
+        Check(Phase3WorldCatalog.GetGroundSupportY(-80f, 100f, 0f) == 0f &&
+              Phase3WorldCatalog.GetGroundSupportY(-80f, 100f, 3.0f) == 3.0f &&
+              Phase3WorldCatalog.GetGroundSupportY(-150f, 120f, 0f) == 0f &&
+              Phase3WorldCatalog.GetGroundSupportY(-150f, 120f, 3.0f) == 3.0f,
+              "T4 inner & outer drydock elevated-deck gating");
+        Check(Phase3WorldCatalog.GetGroundSupportY(0f, 14f, 0f) == 0f &&
+              Phase3WorldCatalog.GetGroundSupportY(0f, 14f, 2.5f) == 2.5f &&
+              Phase3WorldCatalog.GetGroundSupportY(90f, 90f, -8.0f) == -8.0f,
+              "T6 plaza gating and T5 pit floor");
+
+        // 3-tier vertical stack collapse + adjacent taller TransformerBank + Titan immunity + strictly downward clamp
+        var parts = new List<Phase3PartState>
+        {
+            new Phase3PartState { id = 1, maxHp = 100, hp = 0, position = new Vec3(11.5f, 0f, 10f) },     // broken tier 0
+            new Phase3PartState { id = 2, maxHp = 100, hp = 100, position = new Vec3(11.5f, 1.02f, 10f) }, // tier 1
+            new Phase3PartState { id = 3, maxHp = 100, hp = 100, position = new Vec3(11.5f, 2.04f, 10f) }, // tier 2
+            new Phase3PartState { id = 4, maxHp = 100, hp = 100, position = new Vec3(10.0f, 0f, 10f) },    // adjacent TransformerBank (3.83m tall)
+            new Phase3PartState { id = 5, maxHp = 100, hp = 100, isTitanPart = true, position = new Vec3(11.5f, 3.1f, 10f) }
+        };
+        var placements = new[]
+        {
+            new Phase3PropPlacement { partId = 1, prefabKind = (byte)ScrapPrefabKind.WoodCrate, scale = 1f },
+            new Phase3PropPlacement { partId = 2, prefabKind = (byte)ScrapPrefabKind.WoodCrate, scale = 1f },
+            new Phase3PropPlacement { partId = 3, prefabKind = (byte)ScrapPrefabKind.WoodCrate, scale = 1f },
+            new Phase3PropPlacement { partId = 4, prefabKind = (byte)ScrapPrefabKind.TransformerBank, scale = 1f },
+            new Phase3PropPlacement { partId = 5, prefabKind = (byte)ScrapPrefabKind.TitanArmorWing, scale = 1f }
+        };
+        var grid = new Phase3PartGrid(parts.Count);
+        grid.Build(parts);
+        var drops = new List<StackDropTarget>();
+        Phase3StackSolver.ComputeUnsupportedDrops(parts, placements, grid, parts[0].position, null, drops);
+        Check(drops.Count == 2 && drops[0].partIndex == 1 && drops[1].partIndex == 2,
+              "tiers 1 and 2 collapse simultaneously when tier 0 breaks (Titan excluded)");
+        Check(drops[0].targetY == 0f &&
+              Math.Abs(drops[1].targetY - Phase3WorldCatalog.GetFootprint((byte)ScrapPrefabKind.WoodCrate, 1f).height) < 0.001f,
+              "adjacent taller TransformerBank ignored and tier 2 stacks cleanly on settled tier 1");
+        for (int i = 0; i < drops.Count; i++)
+            Check(drops[i].targetY <= parts[drops[i].partIndex].position.y, "strictly downward targetY <= position.y");
+
+        // Zero false drops on intact 27,846-part catalog
+        var cat = Phase3WorldCatalog.BuildCatalog();
+        var catGrid = new Phase3PartGrid(cat.template.Count);
+        catGrid.Build(cat.template);
+        Phase3StackSolver.ComputeLoadTimeDrops(cat.template, cat.placements, catGrid, drops);
+        Check(drops.Count == 0, "ComputeLoadTimeDrops returns 0 false drops on intact " + cat.template.Count + "-part catalog");
+
+        // Floating midair part IS detected and clamped downward
+        var modParts = new List<Phase3PartState>(cat.template.Count);
+        for (int i = 0; i < cat.template.Count; i++) modParts.Add(Phase3SaveSnapshot.FreshPart(cat.template[i]));
+        modParts[2].position.y = 12f;
+        catGrid.Build(modParts);
+        Phase3StackSolver.ComputeLoadTimeDrops(modParts, cat.placements, catGrid, drops);
+        Check(drops.Count == 1 && drops[0].partIndex == 2 && drops[0].targetY < modParts[2].position.y && drops[0].targetY == 0f,
+              "ComputeLoadTimeDrops catches floating part and drops downward to ground");
+
+        // Regression test (Gate 2 Challenger): breaking side crate id=17 next to intact center base id=16
+        // must NOT drop stacked id=21 (same parentObjectId, embedded inside id=16's top); breaking id=16 MUST drop id=21 to 0m.
+        var regParts = new List<Phase3PartState>(cat.template.Count);
+        for (int i = 0; i < cat.template.Count; i++) regParts.Add(Phase3SaveSnapshot.FreshPart(cat.template[i]));
+        int idx16 = 15, idx17 = 16, idx21 = 20;
+        var p16 = regParts[idx16];
+        var p17 = regParts[idx17];
+        var p21 = regParts[idx21];
+        Check(p16.id == 16 && p17.id == 17 && p21.id == 21 &&
+              p16.parentObjectId == p21.parentObjectId && p17.parentObjectId == p21.parentObjectId &&
+              p21.position.y > 1.0f,
+              "catalog cluster layout parity for id=16, 17, 21");
+
+        catGrid.Build(regParts);
+        p17.hp = 0f;
+        Phase3StackSolver.ComputeUnsupportedDrops(regParts, cat.placements, catGrid, p17.position, null, drops);
+        bool droppedSupportedParentPart = false;
+        for (int i = 0; i < drops.Count; i++)
+        {
+            if (drops[i].partIndex == idx21 || regParts[drops[i].partIndex].parentObjectId == p21.parentObjectId)
+                droppedSupportedParentPart = true;
+        }
+        Check(!droppedSupportedParentPart,
+              "breaking side crate id=17 with intact center base id=16 does not drop id=21 or supported siblings");
+
+        p16.hp = 0f;
+        Phase3StackSolver.ComputeUnsupportedDrops(regParts, cat.placements, catGrid, p16.position, null, drops);
+        bool dropped21ToGround = false;
+        for (int i = 0; i < drops.Count; i++)
+        {
+            if (drops[i].partIndex == idx21)
+                dropped21ToGround = drops[i].targetY <= p21.position.y && Math.Abs(drops[i].targetY) < 0.001f;
+        }
+        Check(dropped21ToGround,
+              "breaking center base id=16 afterwards drops id=21 cleanly downward to 0m");
     }
 }

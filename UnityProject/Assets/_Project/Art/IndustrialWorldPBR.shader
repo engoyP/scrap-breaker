@@ -99,6 +99,18 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 return float3(val, grad.x, grad.y);
             }
 
+            float ValueNoiseScalar(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                f = f * f * (3.0 - 2.0 * f);
+                float a = Hash21(i);
+                float b = Hash21(i + float2(1.0, 0.0));
+                float c = Hash21(i + float2(0.0, 1.0));
+                float d = Hash21(i + float2(1.0, 1.0));
+                return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+            }
+
             float3 SeamMaskGrad(float2 p)
             {
                 float2 s = frac(p) - 0.5;
@@ -138,14 +150,16 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 float2 uv = absN.y >= max(absN.x, absN.z) ? posWS.xz :
                             (absN.x >= absN.z ? posWS.zy : posWS.xy);
 
-                // 3 analytic octaves total (~12 hashes instead of 60 hashes per pixel!)
+                // 3 analytic octaves + ultra-cheap scalar broad-patch breakup across the 390m arena
                 float3 macro1 = ValueNoiseGrad(uv * _MacroScale);
                 float3 macro2 = ValueNoiseGrad(uv * (_MacroScale * 2.13) + float2(17.3, 9.1));
-                float macro = macro1.x * 0.68 + macro2.x * 0.32;
+                float broadPatch = ValueNoiseScalar(uv * (_MacroScale * 0.24) + float2(5.1, 23.7));
+                float macro = macro1.x * 0.56 + macro2.x * 0.26 + broadPatch * 0.18;
 
                 float3 grain = ValueNoiseGrad(uv * _GrainScale);
                 float3 seamRes = SeamMaskGrad(uv * _PanelScale);
-                float seam = seamRes.x * _SeamStrength;
+                float seamFade = 1.0 - smoothstep(45.0, 145.0, viewDist) * 0.65;
+                float seam = seamRes.x * _SeamStrength * seamFade;
 
                 // Subtle height-based ground splash grime on vertical walls/columns
                 float wallWear = (1.0 - absN.y) * (1.0 - smoothstep(0.0, 4.0, abs(posWS.y))) * 0.32;
@@ -178,19 +192,26 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 half smoothness = lerp(drySmoothness, (half)0.92, puddle);
                 half metallic = saturate(_Metallic * (1.0 - (half)wearMask * 0.36) * (1.0 - puddle * 0.45));
 
-                // Distance-faded analytic micro-normal perturbation (zero floor shimmer/crawling in motion!)
+                // Distance-faded analytic micro-normal perturbation (zero floor shimmer/crawling in motion; skips trig past 44m!)
                 float detailFade = 1.0 - smoothstep(14.0, 44.0, viewDist);
-                float2 dH = (grain.yz * 0.62 + macro2.yz * 0.38 - seamRes.yz * _SeamStrength * 0.58) * (_BumpStrength * 0.56 * detailFade);
-                // Calm rain puddles flatten asphalt grit into mirror-like water with gentle night-breeze ripples
-                float2 ripple = float2(
-                    sin(posWS.x * 3.4 + _Time.y * 1.9 + posWS.z * 0.9),
-                    cos(posWS.z * 2.9 - _Time.y * 1.5 + posWS.x * 0.8)) * (0.014 * detailFade);
-                dH = lerp(dH, ripple, puddle * (half)0.95);
+                float3 finalNormalWS = nWS;
+                if (detailFade > 0.001)
+                {
+                    float2 dH = (grain.yz * 0.62 + macro2.yz * 0.38 - seamRes.yz * _SeamStrength * 0.58) * (_BumpStrength * 0.56 * detailFade);
+                    // Calm rain puddles flatten asphalt grit into mirror-like water with gentle night-breeze ripples
+                    if (puddle > (half)0.001)
+                    {
+                        float2 ripple = float2(
+                            sin(posWS.x * 3.4 + _Time.y * 1.9 + posWS.z * 0.9),
+                            cos(posWS.z * 2.9 - _Time.y * 1.5 + posWS.x * 0.8)) * (0.014 * detailFade);
+                        dH = lerp(dH, ripple, puddle * (half)0.95);
+                    }
 
-                float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) * (nWS.y >= 0.0 ? 1.0 : -1.0) :
-                                (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) * (nWS.x >= 0.0 ? 1.0 : -1.0) :
-                                 float3(dH.x, dH.y, 0.0) * (nWS.z >= 0.0 ? 1.0 : -1.0));
-                float3 finalNormalWS = normalize(nWS - bumpWS);
+                    float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) * (nWS.y >= 0.0 ? 1.0 : -1.0) :
+                                    (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) * (nWS.x >= 0.0 ? 1.0 : -1.0) :
+                                     float3(dH.x, dH.y, 0.0) * (nWS.z >= 0.0 ? 1.0 : -1.0));
+                    finalNormalWS = normalize(nWS - bumpWS);
+                }
 
                 InputData inputData = (InputData)0;
                 inputData.positionWS = posWS;

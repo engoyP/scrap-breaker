@@ -26,6 +26,9 @@ namespace ScrapBreaker
         {
             Check(!EditorApplication.isPlayingOrWillChangePlaymode, "switch to Edit Mode");
             Scene scene = SceneManager.GetActiveScene();
+            Check(scene.path == Phase3SceneBuilder.ScenePath && File.Exists(scene.path), "open the saved Phase 3 world");
+            long bytes = new FileInfo(scene.path).Length;
+            Check(bytes > 0 && bytes < Phase3SceneBuilder.SceneByteLimit, $"compact scene size ({bytes:N0} bytes)");
             Physics.SyncTransforms();
             var boots = new List<Phase3RuntimeBootstrap>();
             var bounds = new Bounds(Vector3.zero, Vector3.zero);
@@ -34,6 +37,8 @@ namespace ScrapBreaker
             {
                 Check(!root.name.EndsWith("_LOD1", StringComparison.Ordinal) && !root.name.EndsWith("_LOD2", StringComparison.Ordinal),
                     "orphan LOD object at scene root: " + root.name);
+                foreach (var t in root.GetComponentsInChildren<Transform>(true))
+                    Check(!t.name.StartsWith("Part_", StringComparison.Ordinal), "serialized Part_* object");
                 boots.AddRange(root.GetComponentsInChildren<Phase3RuntimeBootstrap>(true));
                 foreach (var volume in root.GetComponentsInChildren<Volume>())
                     if (volume.isGlobal && volume.isActiveAndEnabled && volume.sharedProfile) globalVolume = true;
@@ -43,9 +48,10 @@ namespace ScrapBreaker
             }
             Check(boots.Count == 1 && boots[0].isActiveAndEnabled, "open the generated Phase 3 world");
             var b = boots[0];
-            Check(WorldChunkGrid.WorldSize == 260 && WorldChunkGrid.GridDim == 4 &&
-                  WorldChunkGrid.ChunkSize == 65 && bounds.min.x <= -130 && bounds.max.x >= 130 &&
-                  bounds.min.z <= -130 && bounds.max.z >= 130, "260 m ground bounds");
+            Check(WorldChunkGrid.WorldSize == 390 && WorldChunkGrid.WorldHalfSize == 195 &&
+                  WorldChunkGrid.GridDim == 6 && WorldChunkGrid.TotalChunks == 36 && WorldChunkGrid.ChunkSize == 65 &&
+                  bounds.min.x <= -195 && bounds.max.x >= 195 && bounds.min.z <= -195 && bounds.max.z >= 195,
+                "390 m ground bounds and 6 x 6 chunk grid");
             Check(globalVolume && RenderSettings.skybox && RenderSettings.sun, "Cold Night lighting and volume");
             Check(b.player && b.player.view && b.player.GetComponent<CharacterController>() &&
                   b.player.view.GetComponent<AudioListener>() && b.player.view.GetComponent<MasterCeiling>(),
@@ -55,12 +61,67 @@ namespace ScrapBreaker
                   b.hubTransform.GetComponent<Collider>() && b.unloadPlatformTransform.GetComponent<Collider>() &&
                   sparksRenderer && sparksRenderer.sharedMaterial,
                 "hub, unload deck and hit sparks");
-            Check(b.state != null && b.authoredTemplate != null && b.authoredTemplate.Count >= 6000,
-                "initial state and 6000+ massive Scrap-Mountain authored parts");
+            Check(b.state != null && b.state.parts != null && b.state.parts.Count == 0 &&
+                  (b.authoredTemplate == null || b.authoredTemplate.Count == 0) &&
+                  (b.partTransforms == null || b.partTransforms.Length == 0), "empty scene catalog and runtime view slots");
             CheckModels(b);
             CheckAudio(b);
-            CheckLayout(b);
+            CheckArchitecture(b);
 
+            // Hydration replaces a serialized list. Never leave it populated in Edit Mode,
+            // even if a later validation check throws or the scene is saved again.
+            var emptyTemplate = b.authoredTemplate;
+            try
+            {
+                b.EnsureCatalogTemplate();
+                CheckLayout(b);
+                CheckNewGame(b, bytes);
+            }
+            finally { b.authoredTemplate = emptyTemplate; }
+        }
+
+        static void CheckArchitecture(Phase3RuntimeBootstrap b)
+        {
+            var scene = b.gameObject.scene;
+            T Required<T>(string name) where T : Component
+            {
+                var go = GameObject.Find(name);
+                var component = go && go.scene == scene ? go.GetComponent<T>() : null;
+                Check(component, "missing " + name);
+                return component;
+            }
+            void Block(string name, Vector3 position, Vector3 size)
+            {
+                var box = Required<BoxCollider>(name);
+                Check(box.enabled && !box.isTrigger && box.gameObject.layer == GroundLayer &&
+                    Vector3.Distance(box.bounds.center, position) < .01f && Vector3.Distance(box.bounds.size, size) < .01f,
+                    name + " driving surface");
+            }
+
+            Block("Ground_WestMain", new Vector3(-82.5f, -.5f, 0), new Vector3(225, 1, 390));
+            Block("Ground_SouthEast", new Vector3(112.5f, -.5f, -69.5f), new Vector3(165, 1, 251));
+            Block("Ground_T5_DeepPitFloor", new Vector3(112.5f, -8.5f, 125.5f), new Vector3(165, 1, 139));
+            Block("PitWall_SouthM", new Vector3(107.5f, -4, 55.5f), new Vector3(67, 8, 1));
+            Block("PitWall_SouthR", new Vector3(177, -4, 55.5f), new Vector3(36, 8, 1));
+            Block("Road_NorthRing", new Vector3(1, .02f, 52), new Vector3(314, .04f, 10));
+            Block("Road_EastMain", new Vector3(108, .02f, -34), new Vector3(164, .04f, 10));
+            Block("Road_SouthRing", new Vector3(0, .02f, -146), new Vector3(302, .04f, 10));
+            Block("T3_UpperDeck", new Vector3(83, 4.25f, 20), new Vector3(42, .5f, 22));
+            Block("T4_DrydockPlatform", new Vector3(-78, 1.5f, 104), new Vector3(84, 3, 34));
+            Block("T4_OuterDrydockPlatform", new Vector3(-151, 1.5f, 121), new Vector3(62, 3, 68));
+            Block("T6_PlazaBase", new Vector3(0, 1.25f, 14), new Vector3(54, 2.5f, 54));
+            Check(b.hubTransform.position == new Vector3(0, 0, -98) &&
+                b.unloadPlatformTransform.position == new Vector3(14, .08f, -92), "Hub and unloading platform anchors");
+            Check(b.player.view.farClipPlane >= 720 && Mathf.Approximately(b.player.view.fieldOfView, 70f) &&
+                RenderSettings.fog && Mathf.Approximately(RenderSettings.fogDensity, .00115f), "camera and fog");
+            Check(Required<ReflectionProbe>("World_SkyReflectionProbe").size == new Vector3(420, 110, 420),
+                "reflection probe coverage");
+            var motes = Required<ParticleSystem>("World_ColdNightMotes");
+            Check(motes.main.maxParticles == 140 && motes.shape.scale == new Vector3(350, 14, 350), "ambient mote volume");
+        }
+
+        static void CheckNewGame(Phase3RuntimeBootstrap b, long bytes)
+        {
             // Use the runtime factory so this also detects regressions in new-game initialization.
             Phase3SaveSnapshot fresh = b.CreateFreshSnapshot();
             Check(fresh != null && b.ValidateSnapshot(fresh) && fresh.Validate(b.authoredTemplate),
@@ -77,22 +138,24 @@ namespace ScrapBreaker
             CheckScatter(fresh.parts);
             long margin = CheckProgression(fresh.parts, out long revenue);
             CheckRecovery(b, fresh);
-            Debug.Log($"Phase 3 passed. 260 m world, 16 chunks, {fresh.parts.Count} parts, 32 models, " +
-                $"8 clear ramps, scatter, audio routes, new game and atomic recovery. " +
+            Debug.Log($"Phase 3 passed. 390 m world, 36 chunks, {bytes:N0} scene bytes, {fresh.parts.Count:N0} parts, " +
+                $"32 models, 11 three-level prefabs, 10 clear ramps, scatter, audio routes, new game and atomic recovery. " +
                 $"T1–T5 base sales ${revenue:N0} cover Lv.8 with ${margin:N0} left.");
         }
 
         static void CheckLayout(Phase3RuntimeBootstrap b)
         {
             Check(b.chunkRoots != null && b.chunkRoots.Length == WorldChunkGrid.TotalChunks,
-                "16 chunk roots");
+                "36 chunk roots");
             var roots = new HashSet<Transform>();
             var physics = b.gameObject.scene.GetPhysicsScene();
             for (int i = 0; i < b.chunkRoots.Length; i++)
             {
                 var root = b.chunkRoots[i];
-                Check(root && root.gameObject.scene == b.gameObject.scene && roots.Add(root),
-                    $"missing or duplicate chunk {i}");
+                Check(root && root.gameObject.scene == b.gameObject.scene && roots.Add(root) && root.childCount == 0 &&
+                    root.name == $"Chunk_{i % WorldChunkGrid.GridDim}_{i / WorldChunkGrid.GridDim}" &&
+                    root.parent && root.parent.name == "World_Chunks_6x6" && root.parent.childCount == b.chunkRoots.Length,
+                    $"missing, misplaced, nonempty or duplicate chunk {i}");
                 Check(!b.transform.IsChildOf(root) && !b.player.transform.IsChildOf(root),
                     $"chunk {i} would disable the player or bootstrap");
                 // Empty corner chunks still need support for moving vehicles and their passengers.
@@ -105,78 +168,130 @@ namespace ScrapBreaker
                 for (var parent = root.parent; parent; parent = parent.parent)
                     Check(!roots.Contains(parent), $"nested chunk {root.name}");
 
-            Check(b.partTransforms != null && b.partTransforms.Length == b.authoredTemplate.Count,
-                "one transform per authored part");
-            var seen = new HashSet<Transform>();
-            var zones = new int[7];
-            var groups = new int[4];
-            int cores = 0;
-            for (int i = 0; i < b.partTransforms.Length; i++)
+            var catalog = Phase3WorldCatalog.BuildCatalog();
+            CheckCatalog(b, catalog);
+            CheckRamps(b, catalog, physics);
+        }
+
+        static bool SamePart(Phase3PartState p, Phase3PartState expected)
+        {
+            return p != null && expected != null && p.id == expected.id && p.parentObjectId == expected.parentObjectId &&
+                p.zoneId == expected.zoneId && p.chunkIndex == expected.chunkIndex && p.displayName == expected.displayName &&
+                Vec3.SqrDistance(p.position, expected.position) == 0 && p.requiredToolLevel == expected.requiredToolLevel &&
+                p.maxHp == expected.maxHp && p.hp == expected.hp && p.pieces == expected.pieces && p.unitPrice == expected.unitPrice &&
+                p.pickupKind == expected.pickupKind && p.paidMask == expected.paidMask && p.isWood == expected.isWood &&
+                p.isTitanPart == expected.isTitanPart && p.isTitanCore == expected.isTitanCore && p.isLocked == expected.isLocked &&
+                p.titanGroup == expected.titanGroup && p.meltStacks == expected.meltStacks && p.resonantMarked == expected.resonantMarked &&
+                p.status != null && expected.status != null && p.status.Valid &&
+                p.status.cryoRemaining == expected.status.cryoRemaining && p.status.acidRemaining == expected.status.acidRemaining &&
+                p.status.acidNextTickDelay == expected.status.acidNextTickDelay && p.status.acidCasterLevel == expected.status.acidCasterLevel;
+        }
+
+        static void CheckCatalog(Phase3RuntimeBootstrap b, Phase3WorldCatalogData catalog)
+        {
+            var parts = b.authoredTemplate;
+            Check(parts != null && parts.Count > Phase3WorldCatalog.PrefixV2PartCount &&
+                catalog.template.Count == parts.Count && catalog.placements.Length == parts.Count, "catalog/template size");
+            var legacyZones = new int[7];
+            var outerZones = new int[6];
+            var groups = new[] { catalog.group0Ids, catalog.group1Ids, catalog.group2Ids, catalog.group3Ids };
+            var groupCounts = new int[4];
+            int cores = 0, legacyWings = 0;
+            long hp = 0, pieces = 0, prices = 0;
+            for (int i = 0; i < parts.Count; i++)
             {
-                var p = b.authoredTemplate[i];
-                var tr = b.partTransforms[i];
-                Check(p != null && p.id > 0 && tr && seen.Add(tr), $"part or duplicate transform at index {i}");
-                var pos = tr.position;
-                Check(Vec3.IsFinite(p.position) && Mathf.Abs(pos.x) <= WorldChunkGrid.WorldHalfSize &&
-                      Mathf.Abs(pos.z) <= WorldChunkGrid.WorldHalfSize &&
-                      Vec3.Distance(p.position, new Vec3(pos.x, pos.y, pos.z)) <= .02f,
-                    $"part {p.id} position vs. template");
-                int chunk = WorldChunkGrid.GetChunkIndex(p.position);
-                Check(p.chunkIndex == chunk && tr.IsChildOf(b.chunkRoots[chunk]), $"part {p.id} in chunk {chunk}");
-                var collider = tr.GetComponent<Collider>();
-                var mesh = tr.GetComponentInChildren<MeshFilter>(true);
-                var renderer = tr.GetComponentInChildren<MeshRenderer>(true);
-                Check(collider && collider.enabled && !collider.isTrigger && mesh && mesh.sharedMesh &&
-                      renderer && renderer.sharedMaterial, $"part {p.id} hitbox, mesh and material");
-                var lg = tr.GetComponent<LODGroup>();
-                if (lg != null)
-                {
-                    var lods = lg.GetLODs();
-                    Check(lods != null && lods.Length >= 2 && lods[lods.Length - 1].screenRelativeTransitionHeight <= 0.001f,
-                        $"part {p.id} LODGroup full-distance visibility");
-                    for (int l = 0; l < lods.Length; l++)
-                    {
-                        var rs = lods[l].renderers;
-                        Check(rs != null && rs.Length > 0, $"part {p.id} LOD{l} renderers");
-                        for (int r = 0; r < rs.Length; r++)
-                            Check(rs[r] != null && rs[r].transform.IsChildOf(tr), $"part {p.id} LOD{l} valid child renderer");
-                    }
-                }
-                Check(p.zoneId >= 1 && p.zoneId <= 6 && p.requiredToolLevel >= 1 && p.requiredToolLevel <= 8 &&
-                      (p.zoneId == 6 || p.requiredToolLevel < 8) &&
-                      p.maxHp > 0 && p.pieces >= 3 && p.unitPrice > 0 && p.unitPrice <= 10000 &&
-                      p.pickupKind >= 0 && p.pickupKind < b.loosePickupPrefabs.Length,
-                    $"part {p.id} zone, hardness, HP or payout");
-                zones[p.zoneId]++;
+                var p = parts[i];
+                var placement = catalog.placements[i];
+                if (!SamePart(p, catalog.template[i]) || p.id != i + 1 || placement.partId != p.id ||
+                    placement.parentObjectId != p.parentObjectId || !(placement.scale > 0) || float.IsInfinity(placement.scale) ||
+                    float.IsInfinity(placement.yawDeg) || float.IsNaN(placement.yawDeg))
+                    Check(false, $"catalog/template/placement mismatch at index {i}");
+                if (!Vec3.IsFinite(p.position) || Math.Abs(p.position.x) > WorldChunkGrid.WorldHalfSize ||
+                    Math.Abs(p.position.z) > WorldChunkGrid.WorldHalfSize || p.chunkIndex != WorldChunkGrid.GetChunkIndex(p.position) ||
+                    p.chunkIndex < 0 || p.chunkIndex >= WorldChunkGrid.TotalChunks || p.zoneId < 1 || p.zoneId > 6 ||
+                    p.requiredToolLevel < 1 || p.requiredToolLevel > 8 || p.maxHp <= 0 || p.hp != p.maxHp || p.paidMask != 0 ||
+                    p.pieces < 3 || p.unitPrice <= 0 || p.unitPrice > 10000 || p.pickupKind < 0 || p.pickupKind > 2)
+                    Check(false, $"part {p.id} position, chunk, zone, hardness, HP or payout");
+
                 if (p.isTitanCore)
                 {
-                    Check(p.zoneId == 6 && p.requiredToolLevel == 8, $"Lv.8 central core {p.id}");
+                    Check(!p.isTitanPart && p.zoneId == 6 && p.titanGroup == 4 && p.isLocked && p.requiredToolLevel == 8 &&
+                        p.id == catalog.corePartId && placement.prefabKind == (byte)ScrapPrefabKind.TitanCore &&
+                        Vec3.SqrDistance(p.position, new Vec3(0, 2.5f, 14)) < .0001f, "locked Lv.8 core at plaza center");
                     cores++;
                 }
                 else if (p.isTitanPart)
                 {
-                    Check(p.zoneId == 6 && p.titanGroup >= 0 && p.titanGroup < 4, $"Titan armor {p.id}");
-                    groups[p.titanGroup]++;
+                    int g = p.titanGroup;
+                    Check(p.zoneId == 6 && g >= 0 && g < 4 && p.isLocked == (g != 0) && p.requiredToolLevel == (g < 2 ? 7 : 8) &&
+                        placement.prefabKind == (g == 0 || g == 3 ? 8 : 9) && groups[g] != null &&
+                        groups[g].Length == 3 && Array.IndexOf(groups[g], p.id) >= 0, $"Titan armor {p.id}");
+                    groupCounts[g]++;
+                }
+                else
+                {
+                    // Legacy Lv.7 salvage uses the same wing mesh as groups 0 and 3.
+                    bool wing = placement.prefabKind == (byte)ScrapPrefabKind.TitanArmorWing;
+                    if (p.zoneId > 5 || p.requiredToolLevel > 7 || p.titanGroup != -1 || p.isLocked || placement.scale > 1.60f ||
+                        (wing ? p.zoneId != 5 || p.requiredToolLevel != 7 : placement.prefabKind >= Phase3WorldCatalog.ScrapPrefabCount))
+                        Check(false, $"ordinary salvage {p.id} cannot use the near/far renderer");
+                    if (wing && p.id <= Phase3WorldCatalog.PrefixV2PartCount) legacyWings++;
+                }
+
+                // Old saves retain authored zone labels, including starter crates in the Hub.
+                if (p.id <= Phase3WorldCatalog.PrefixV2PartCount)
+                {
+                    legacyZones[p.zoneId]++;
+                    hp += p.maxHp;
+                    pieces += p.pieces;
+                    prices += p.unitPrice;
+                    if (p.id == Phase3WorldCatalog.PrefixV1PartCount)
+                        Check(hp == 16554062 && pieces == 47227 && prices == 727247, "9,839-part save prefix");
+                    if (p.id == Phase3WorldCatalog.PrefixV2PartCount)
+                        Check(hp == 22406778 && pieces == 70793 && prices == 1046135 && legacyWings == 275,
+                            "16,462-part save prefix and shared T5 wings");
+                }
+                else
+                {
+                    if (p.zoneId > 5 || p.zoneId != (int)WorldChunkGrid.GetZoneAt(p.position))
+                        Check(false, $"expanded zone for part {p.id}");
+                    if (Math.Abs(p.position.x) > 130 || Math.Abs(p.position.z) > 130) outerZones[p.zoneId]++;
                 }
             }
-            for (int i = 1; i <= 6; i++) Check(zones[i] > 0, $"T{i} has no parts");
-            for (int i = 0; i < 4; i++) Check(groups[i] == 3, $"three armor parts in Titan group {i}");
+            var expectedZones = new[] { 0, 7695, 2894, 2211, 1719, 1930, 13 };
+            for (int z = 1; z <= 6; z++)
+                Check(legacyZones[z] == expectedZones[z] && (z == 6 || outerZones[z] > 0), $"T{z} legacy and expanded coverage");
+            for (int g = 0; g < 4; g++) Check(groupCounts[g] == 3, $"three armor parts in Titan group {g}");
             Check(cores == 1, "exactly one Titan core");
+        }
 
+        static void CheckRamps(Phase3RuntimeBootstrap b, Phase3WorldCatalogData catalog, PhysicsScene physics)
+        {
             // Check the actual inclined surface AND the full vehicle corridor. Sparse point
             // samples alone miss short piles between probes, especially on the long pit ramp.
-            var ramps = new (string name, Vector3 a, Vector3 b)[]
+            var ramps = new (string name, Vector3 a, Vector3 b, float width)[]
             {
-                ("Pit_MainDriveRamp", new Vector3(65f, 0f, 56f), new Vector3(65f, -8f, 90f)),
-                ("T3_RampWest", new Vector3(46f, 0f, 20f), new Vector3(62f, 4.5f, 20f)),
-                ("T3_RampSouth", new Vector3(74f, 0f, -6f), new Vector3(74f, 4.5f, 9f)),
-                ("T4_DrydockRamp", new Vector3(-68f, 0f, 75f), new Vector3(-68f, 3.0f, 87f)),
-                ("T6_RampSouth", new Vector3(0f, 0f, -27f), new Vector3(0f, 2.5f, -13f)),
-                ("T6_RampNorth", new Vector3(0f, 0f, 55f), new Vector3(0f, 2.5f, 41f)),
-                ("T6_RampWest", new Vector3(-41f, 0f, 14f), new Vector3(-27f, 2.5f, 14f)),
-                ("T6_RampEast", new Vector3(41f, 0f, 14f), new Vector3(27f, 2.5f, 14f))
+                ("Pit_MainDriveRamp", new Vector3(65f, 0f, 56f), new Vector3(65f, -8f, 90f), 18f),
+                ("Pit_EastDriveRamp", new Vector3(150f, 0f, 56f), new Vector3(150f, -8f, 90f), 18f),
+                ("T3_RampWest", new Vector3(46f, 0f, 20f), new Vector3(62f, 4.5f, 20f), 10f),
+                ("T3_RampSouth", new Vector3(74f, 0f, -6f), new Vector3(74f, 4.5f, 9f), 10f),
+                ("T4_DrydockRamp", new Vector3(-68f, 0f, 75f), new Vector3(-68f, 3.0f, 87f), 14f),
+                ("T4_OuterDrydockRamp", new Vector3(-148f, 0f, 75f), new Vector3(-148f, 3f, 87f), 14f),
+                ("T6_RampSouth", new Vector3(0f, 0f, -27f), new Vector3(0f, 2.5f, -13f), 14f),
+                ("T6_RampNorth", new Vector3(0f, 0f, 55f), new Vector3(0f, 2.5f, 41f), 14f),
+                ("T6_RampWest", new Vector3(-41f, 0f, 14f), new Vector3(-27f, 2.5f, 14f), 14f),
+                ("T6_RampEast", new Vector3(41f, 0f, 14f), new Vector3(27f, 2.5f, 14f), 14f)
             };
             var buffer = new Collider[1];
+            // Runtime piles have no scene colliders. Use the exact same prefab boxes,
+            // placement yaw and uniform scale without instantiating the catalog here.
+            var boxes = new Bounds[b.scrapPrefabs.Length + b.titanPrefabs.Length];
+            for (int k = 0; k < boxes.Length; k++)
+            {
+                var prefab = k < b.scrapPrefabs.Length ? b.scrapPrefabs[k] : b.titanPrefabs[k - b.scrapPrefabs.Length];
+                var box = prefab.GetComponent<BoxCollider>();
+                boxes[k] = new Bounds(box.center, box.size);
+            }
             foreach (var r in ramps)
             {
                 Vector3 axis = r.b - r.a;
@@ -185,6 +300,8 @@ namespace ScrapBreaker
                 Check(physics.Raycast(mid + Vector3.up*2,Vector3.down,out RaycastHit center,3,
                     1 << GroundLayer,QueryTriggerInteraction.Ignore) && center.collider.name == r.name,
                     $"missing drive surface {r.name}");
+                Check(center.collider is BoxCollider deck &&
+                    Mathf.Abs(deck.size.x * deck.transform.lossyScale.x - r.width) < .01f, $"width of {r.name}");
                 int steps = Mathf.CeilToInt(axis.magnitude);
                 for (int s = 0; s <= steps; s++)
                 {
@@ -196,10 +313,43 @@ namespace ScrapBreaker
                 }
                 // Lower face sits 40 cm above the deck, clearing the overlapping road lip.
                 // Include layer 9 so a misplaced retaining wall cannot pass as a road.
-                int n = physics.OverlapBox(mid + Vector3.up*1.9f,new Vector3(1.6f,1.5f,axis.magnitude*.5f),
-                    buffer,slope,Physics.AllLayers,QueryTriggerInteraction.Ignore);
+                var corridor = mid + Vector3.up * 1.9f;
+                var half = new Vector3(1.6f, 1.5f, axis.magnitude * .5f);
+                int n = physics.OverlapBox(corridor, half, buffer, slope, Physics.AllLayers, QueryTriggerInteraction.Ignore);
                 Check(n == 0, $"obstacle on {r.name}" + (n > 0 ? " (" + buffer[0].name + ")" : ""));
+                var toRamp = Quaternion.Inverse(slope);
+                for (int i = 0; i < catalog.placements.Length; i++)
+                {
+                    var placement = catalog.placements[i];
+                    var p = catalog.template[i];
+                    var box = boxes[placement.prefabKind];
+                    Vector3 offset = new Vector3(p.position.x, p.position.y, p.position.z) - corridor;
+                    float reach = half.magnitude + (box.center.magnitude + box.extents.magnitude) * placement.scale;
+                    if (offset.sqrMagnitude > reach * reach) continue;
+                    var rotation = toRamp * Quaternion.Euler(0, placement.yawDeg, 0);
+                    var delta = toRamp * offset + rotation * (box.center * placement.scale);
+                    if (IntersectsCorridor(half, delta, rotation, box.extents * placement.scale))
+                        Check(false, $"catalog part {p.id} blocks {r.name}");
+                }
             }
+        }
+
+        // Separating-axis test in ramp space. The two boxes can differ in both yaw and pitch.
+        static bool IntersectsCorridor(Vector3 half, Vector3 delta, Quaternion rotation, Vector3 extents)
+        {
+            Vector3 x = rotation * Vector3.right, y = rotation * Vector3.up, z = rotation * Vector3.forward;
+            bool Separated(Vector3 axis)
+            {
+                float radius = half.x * Mathf.Abs(axis.x) + half.y * Mathf.Abs(axis.y) + half.z * Mathf.Abs(axis.z) +
+                    extents.x * Mathf.Abs(Vector3.Dot(x, axis)) + extents.y * Mathf.Abs(Vector3.Dot(y, axis)) +
+                    extents.z * Mathf.Abs(Vector3.Dot(z, axis));
+                return Mathf.Abs(Vector3.Dot(delta, axis)) > radius;
+            }
+            bool CrossSeparated(Vector3 axis) => Separated(Vector3.Cross(axis, x)) ||
+                Separated(Vector3.Cross(axis, y)) || Separated(Vector3.Cross(axis, z));
+            return !(Separated(Vector3.right) || Separated(Vector3.up) || Separated(Vector3.forward) ||
+                Separated(x) || Separated(y) || Separated(z) || CrossSeparated(Vector3.right) ||
+                CrossSeparated(Vector3.up) || CrossSeparated(Vector3.forward));
         }
 
         static void CheckModels(Phase3RuntimeBootstrap b)
@@ -246,11 +396,70 @@ namespace ScrapBreaker
             Slot("Pickup_MetalChunk", b.loosePickupPrefabs[0]);
             Slot("Pickup_CircuitCore", b.loosePickupPrefabs[1]);
             Slot("Pickup_RareGold", b.loosePickupPrefabs[2]);
-            foreach (var name in new[] {
-                "Scrap_WoodCrate", "Scrap_TireStack", "Scrap_OilDrum", "Scrap_CarWreck", "Scrap_Generator",
+            foreach (var name in new[] { "Gadget_CryoSpray", "Gadget_AcidBomb", "Gadget_BlackHole" }) Model(name);
+
+            Check(b.scrapMaterial && b.scrapMaterial == AssetDatabase.LoadAssetAtPath<Material>(Root + "Generated/ColdNightLit.mat") &&
+                b.scrapMaterial.shader && b.scrapMaterial.shader.name == "ScrapBreaker/IndustrialPropPBR" &&
+                b.scrapMaterial.enableInstancing, "instanced ColdNightLit material");
+            Check(b.scrapPrefabs != null && b.scrapPrefabs.Length == 8 && b.titanPrefabs != null && b.titanPrefabs.Length == 3,
+                "eight scrap and three Titan prefab slots");
+            string[] names = { "Scrap_WoodCrate", "Scrap_TireStack", "Scrap_OilDrum", "Scrap_CarWreck", "Scrap_Generator",
                 "Scrap_SteelGirder", "Scrap_ExcavatorWreck", "Scrap_TransformerBank", "Scrap_TitanArmorWing",
-                "Titan_OuterPlate", "Titan_Core", "Gadget_CryoSpray", "Gadget_AcidBomb", "Gadget_BlackHole"
-            }) Model(name);
+                "Titan_OuterPlate", "Titan_Core" };
+            for (int k = 0; k < names.Length; k++)
+            {
+                var prefab = k < 8 ? b.scrapPrefabs[k] : b.titanPrefabs[k - 8];
+                CheckPrefab(names[k], prefab, Model(names[k]), k <= 8 ? b.scrapMaterial : null);
+            }
+        }
+
+        static void CheckPrefab(string name, GameObject prefab, Mesh original, Material farMaterial)
+        {
+            Check(prefab && prefab.activeSelf && prefab.transform.localScale == Vector3.one &&
+                prefab == AssetDatabase.LoadAssetAtPath<GameObject>(Root + "Generated/Phase3/" + name + ".prefab"),
+                name + " prefab slot");
+            var box = prefab.GetComponent<BoxCollider>();
+            var lg = prefab.GetComponent<LODGroup>();
+            Check(box && box.enabled && !box.isTrigger && box.size.x > 0 && box.size.y > 0 && box.size.z > 0 &&
+                prefab.GetComponentsInChildren<Collider>(true).Length == 1, name + " root hitbox");
+            Check(lg && lg.enabled && lg.size > 0 && lg.lodCount == 3 && lg.fadeMode == LODFadeMode.None,
+                name + " three discrete LODs");
+            var lods = lg.GetLODs();
+            float t0 = lods[0].screenRelativeTransitionHeight, t1 = lods[1].screenRelativeTransitionHeight;
+            float t2 = lods[2].screenRelativeTransitionHeight;
+            float scaledHeight = lg.size * 1.60f * 1.25f / 1.400415f;
+            Check(t0 <= 1 && t0 > t1 && t1 > t2 && t2 > 0 && t2 <= .0005f &&
+                Mathf.Approximately(t1, Mathf.Max(.048f, scaledHeight / 42f)) &&
+                Mathf.Approximately(t0, Mathf.Max(.13f, t1 * 1.9f)) && scaledHeight / t1 <= 42.001f &&
+                lg.size * .72f * .88f / (1.400415f * t2) > WorldChunkGrid.WorldSize * Mathf.Sqrt(2f),
+                name + " LOD2 handoff and full diagonal visibility");
+            var seen = new HashSet<Renderer>();
+            for (int level = 0; level < 3; level++)
+            {
+                var renderers = lods[level].renderers;
+                Check(renderers != null && renderers.Length == 1, $"{name} LOD{level} single mesh");
+                var r = renderers[0] as MeshRenderer;
+                Check(r && seen.Add(r) && r.enabled && r.gameObject.activeSelf && r.transform.IsChildOf(prefab.transform) &&
+                    (level == 0 || (r.transform != prefab.transform && r.name.EndsWith("_LOD" + level, StringComparison.Ordinal))) &&
+                    r.shadowCastingMode == (level == 0 ? ShadowCastingMode.On : ShadowCastingMode.Off) &&
+                    r.sharedMaterial && (!farMaterial || r.sharedMaterial == farMaterial), $"{name} LOD{level} renderer and material");
+                var filter = r.GetComponent<MeshFilter>();
+                var mesh = filter ? filter.sharedMesh : null;
+                Check(mesh && mesh.vertexCount > 0 && mesh.subMeshCount == 1 && mesh.GetIndexCount(0) >= 3 &&
+                    (level != 0 || mesh == original), $"{name} LOD{level} mesh");
+                if (level != 0) continue;
+
+                // FitLocalBoxCollider uses LOD0 only and a minimum width on thin axes.
+                var toRoot = prefab.transform.worldToLocalMatrix * r.transform.localToWorldMatrix;
+                var source = original.bounds;
+                var local = new Bounds(toRoot.MultiplyPoint3x4(source.center), Vector3.zero);
+                for (int i = 0; i < 8; i++)
+                    local.Encapsulate(toRoot.MultiplyPoint3x4(new Vector3((i & 1) == 0 ? source.min.x : source.max.x,
+                        (i & 2) == 0 ? source.min.y : source.max.y, (i & 4) == 0 ? source.min.z : source.max.z)));
+                Check(Vector3.Distance(box.center, local.center) < .001f &&
+                    Vector3.Distance(box.size, Vector3.Max(local.size, Vector3.one * .45f)) < .001f,
+                    name + " baked collider matches LOD0 bounds");
+            }
         }
 
         static void CheckAudio(Phase3RuntimeBootstrap b)
@@ -287,6 +496,12 @@ namespace ScrapBreaker
                 b.sfxBlackHoleCollapse, b.sfxDroneHum, b.sfxDroneDeliver, b.sfxTitanPartDown, b.sfxTitanCoreUnlock);
         }
 
+        // Format diagnostics only on failure. A full scatter pass checks over 100,000 breaks.
+        static void CheckPart(bool condition, string reason, int partId, int paid)
+        {
+            if (!condition) Check(false, $"{reason} for part {partId}, paid {paid}");
+        }
+
         static void CheckScatter(List<Phase3PartState> parts)
         {
             var run = new Phase3SaveSnapshot();
@@ -299,28 +514,41 @@ namespace ScrapBreaker
                 int batch = run.nextBatchId;
                 Phase3RuntimeBootstrap.AppendLooseDrops(run,p,count,true);
                 int expected = count <= 1 ? count : count < 5 ? 2 : count < 12 ? 3 : 4;
-                Check(run.groundPiles.Count == expected, $"scatter count for part {p.id}, paid {paid}");
+                CheckPart(run.groundPiles.Count == expected, "scatter count", p.id, paid);
                 long value = 0, refined = 0;
                 int raw = 0;
                 for (int i = 0; i < run.groundPiles.Count; i++)
                 {
                     var pile = run.groundPiles[i];
-                    Check(pile.Valid && pile.pileId == first++ && pile.visualKind == p.pickupKind &&
+                    CheckPart(pile.Valid && pile.pileId == first++ && pile.visualKind == p.pickupKind &&
                           pile.stock.TotalRefinedBaseValue == (i == 0 ? p.unitPrice : 0) &&
-                          Mathf.Abs(pile.position.x) <= 128.5f && Mathf.Abs(pile.position.z) <= 128.5f,
-                        $"invalid pile for part {p.id}");
+                          Mathf.Abs(pile.position.x) <= 193.5f && Mathf.Abs(pile.position.z) <= 193.5f &&
+                          Vec3.SqrDistance(pile.position, p.position) <= 1.401f * 1.401f,
+                        "invalid pile", p.id, paid);
                     for (int j = 0; j < i; j++)
-                        Check(Vec3.SqrDistance(pile.position,run.groundPiles[j].position) > .01f,
-                            $"overlapping scatter for part {p.id}");
+                        CheckPart(Vec3.SqrDistance(pile.position,run.groundPiles[j].position) > .01f,
+                            "overlapping scatter", p.id, paid);
                     foreach (var item in pile.stock.batches)
-                        Check(!item.isCompressed && item.batchId == batch++ && item.items[0].unitBasePrice == p.unitPrice,
-                            $"scatter batch for part {p.id}");
+                        CheckPart(!item.isCompressed && item.batchId == batch++ && item.items[0].unitBasePrice == p.unitPrice,
+                            "scatter batch", p.id, paid);
                     raw += pile.stock.TotalRawCount;
                     value += pile.stock.TotalBaseValue;
                     refined += pile.stock.TotalRefinedBaseValue;
                 }
-                Check(raw == count && value == (long)count*p.unitPrice && refined == (count > 0 ? p.unitPrice : 0) &&
-                      first == run.nextPileId && batch == run.nextBatchId, $"scatter conservation for part {p.id}");
+                CheckPart(raw == count && value == (long)count*p.unitPrice && refined == (count > 0 ? p.unitPrice : 0) &&
+                      first == run.nextPileId && batch == run.nextBatchId, "scatter conservation", p.id, paid);
+                run.groundPiles.Clear();
+            }
+
+            // Catalog centers stop short of the walls. Test all four clamp corners explicitly.
+            var edge = new Phase3PartState { pickupKind = 0, unitPrice = 2, pieces = 3 };
+            foreach (int x in new[] { -1, 1 })
+            foreach (int z in new[] { -1, 1 })
+            {
+                edge.position = new Vec3(194f * x, 0, 194f * z);
+                Phase3RuntimeBootstrap.AppendLooseDrops(run, edge, 1, true);
+                Check(run.groundPiles.Count == 1 && run.groundPiles[0].position.x == 193.5f * x &&
+                    run.groundPiles[0].position.z == 193.5f * z, "perimeter scatter clamp");
                 run.groundPiles.Clear();
             }
         }
@@ -376,12 +604,17 @@ namespace ScrapBreaker
                 string original = JsonUtility.ToJson(fresh);
                 storage.WriteAtomic(original);
                 Check(Load() != null && !storage.RecoveredFromBackup, "new game round trip");
-                storage.WriteAtomic(JsonUtility.ToJson(fresh, true));
+                // Distinguish the two valid saves without expanding every part into pretty-printed JSON.
+                var second = b.CreateFreshSnapshot();
+                second.runSeed = second.perks.seed = fresh.runSeed == 0 ? 1 : 0;
+                storage.WriteAtomic(JsonUtility.ToJson(second));
                 Check(!File.Exists(storage.TempPath) && File.ReadAllText(storage.BackupPath) == original,
                     "atomic replacement and backup rotation");
+                Check(Load()?.runSeed == second.runSeed && !storage.RecoveredFromBackup, "read new primary after rotation");
                 File.WriteAllText(storage.SavePath, "{}");
                 var restored = Load();
-                Check(restored != null && storage.RecoveredFromBackup && restored.Validate(b.authoredTemplate),
+                Check(restored != null && restored.runSeed == fresh.runSeed &&
+                      storage.RecoveredFromBackup && restored.Validate(b.authoredTemplate),
                     "restore valid .bak after corrupt primary");
                 storage.WriteAtomic(JsonUtility.ToJson(restored));
                 Check(File.ReadAllText(storage.BackupPath) == original && Load() != null &&

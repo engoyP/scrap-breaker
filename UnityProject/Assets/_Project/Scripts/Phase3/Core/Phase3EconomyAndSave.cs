@@ -12,21 +12,21 @@ namespace ScrapBreaker.Phase3
         public const int TotalMilestones = 15;
         public static readonly string[] PerkNames =
         {
-            "引信标记 (爆破·伤害+12%)",
+            "引信标记 (爆破·伤害+18%)",
             "弱点打击 (元素·弱点+15%)",
             "回收接力 (自动·交付增伤15%)",
             "重装冲撞 (载具·车斗+20%)",
             "爆破扩容 (爆破·范围+20%)",
             "极寒剥离 (元素·精件增幅)",
-            "蜂群超频 (自动·移速+25%)",
+            "蜂群超频 (自动·移速&助拆+35%)",
             "奇点共振 (奇点·范围+20%)",
-            "轻装冲刺 (通用·移速+5%)",
-            "轻装冲刺 II (通用·移速+5%)",
-            "扩展磁感 (通用·拾取+5%)",
-            "扩展磁感 II (通用·拾取+5%)",
-            "急速冷却 (通用·冷却-5%)",
-            "急速冷却 II (通用·冷却-5%)",
-            "超频出力 (通用·伤害+8%)",
+            "轻装冲刺 (通用·移速+8%)",
+            "轻装冲刺 II (通用·移速+8%)",
+            "扩展磁感 (通用·拾取+12%)",
+            "扩展磁感 II (通用·拾取+12%)",
+            "急速冷却 (通用·冷却-10%)",
+            "急速冷却 II (通用·冷却-10%)",
+            "超频出力 (通用·伤害+14%)",
             "临时报价 +5% (一次性)",
             "下次强击 +10% (一次性)",
             "终结疾行 +10% (15s)"
@@ -48,8 +48,8 @@ namespace ScrapBreaker.Phase3
             get
             {
                 float m = 1f;
-                if (picked[0]) m += 0.12f;
-                if (picked[14]) m += 0.08f;
+                if (picked[0]) m += 0.18f;
+                if (picked[14]) m += 0.14f;
                 return m;
             }
         }
@@ -74,8 +74,8 @@ namespace ScrapBreaker.Phase3
             get
             {
                 float m = 1f;
-                if (picked[8]) m += 0.05f;
-                if (picked[9]) m += 0.05f;
+                if (picked[8]) m += 0.08f;
+                if (picked[9]) m += 0.08f;
                 return m;
             }
         }
@@ -85,8 +85,8 @@ namespace ScrapBreaker.Phase3
             get
             {
                 float m = 1f;
-                if (picked[10]) m += 0.05f;
-                if (picked[11]) m += 0.05f;
+                if (picked[10]) m += 0.12f;
+                if (picked[11]) m += 0.12f;
                 return m;
             }
         }
@@ -96,9 +96,9 @@ namespace ScrapBreaker.Phase3
             get
             {
                 float m = 1f;
-                if (picked[12]) m -= 0.05f;
-                if (picked[13]) m -= 0.05f;
-                return Math.Max(0.75f, m);
+                if (picked[12]) m -= 0.10f;
+                if (picked[13]) m -= 0.10f;
+                return Math.Max(0.70f, m);
             }
         }
 
@@ -353,7 +353,7 @@ namespace ScrapBreaker.Phase3
                     droneId = nextDroneId++,
                     phase = DronePhase.Idle,
                     position = hubPos,
-                    cargo = new BatchInventory(8)
+                    cargo = new BatchInventory(Phase3Catalog.Phase3DroneCargoCapacity)
                 });
             }
             return true;
@@ -363,7 +363,7 @@ namespace ScrapBreaker.Phase3
         {
             int idx = (int)kind;
             if (idx < 0 || idx >= gadgetCounts.Length) return false;
-            if (gadgetCounts[idx] >= Phase2ShopDefs.MaxCarryPerConsumable) return false;
+            if (gadgetCounts[idx] >= Phase3Catalog.MaxCarryPerConsumable) return false;
             int price = Phase2ShopDefs.GadgetPrices[idx];
             if (wallet < price) return false;
             wallet -= price;
@@ -406,25 +406,25 @@ namespace ScrapBreaker.Phase3
 
     // Runtime-only indices. Part motion is vertical, so XZ links survive a collapse.
     // Query results are scratch space, consumed before the next query.
-    internal sealed class Phase3PartGrid
+    public sealed class Phase3PartGrid
     {
-        internal const int GridSize = 32;
-        internal const float CellSize = WorldChunkGrid.WorldSize / GridSize;
-        internal readonly int[] cellHead = new int[GridSize * GridSize];
-        internal readonly int[] partNext, matches;
+        public const int GridSize = 48;
+        public const float CellSize = WorldChunkGrid.WorldSize / GridSize;
+        public readonly int[] cellHead = new int[GridSize * GridSize];
+        public readonly int[] partNext, matches;
 
-        internal Phase3PartGrid(int count)
+        public Phase3PartGrid(int count)
         {
             partNext = new int[count];
             matches = new int[count];
         }
 
-        internal static int Coord(float position)
+        public static int Coord(float position)
         {
             return Math.Max(0, Math.Min(GridSize - 1, (int)((position + WorldChunkGrid.WorldHalfSize) / CellSize)));
         }
 
-        internal void Build(List<Phase3PartState> parts)
+        public void Build(List<Phase3PartState> parts)
         {
             for (int i = 0; i < cellHead.Length; i++) cellHead[i] = -1;
             for (int i = parts.Count - 1; i >= 0; i--)
@@ -437,7 +437,7 @@ namespace ScrapBreaker.Phase3
         }
 
         // Broad phase only. Keep original 3D/angle tests and authored tie order where needed.
-        internal int Query(Vec3 center, float radius, bool ordered = false)
+        public int Query(Vec3 center, float radius, bool ordered = false)
         {
             int minX = Coord(center.x - radius), maxX = Coord(center.x + radius);
             int minZ = Coord(center.z - radius), maxZ = Coord(center.z + radius);
@@ -591,28 +591,126 @@ namespace ScrapBreaker.Phase3
         }
         [ThreadStatic] static ValidationScratch validation;
 
-        // Losslessly expands a valid prefix save (e.g., 9,839 parts -> ~20,500 parts) without losing
+        // Upgrades exact legacy bag/vehicle/drone capacities from pre-expansion saves without forgiving tampered values.
+        public void UpgradeLegacyCapacities()
+        {
+            if (economy != null && economy.bag != null &&
+                economy.bagTier >= 0 && economy.bagTier < Phase3Catalog.LegacyBagCapacities.Length &&
+                economy.bag.capacitySlots == Phase3Catalog.LegacyBagCapacities[economy.bagTier] &&
+                economy.BagCapacity >= economy.bag.capacitySlots)
+            {
+                economy.bag.capacitySlots = economy.BagCapacity;
+            }
+
+            bool hasCargoBonus = perks != null && perks.HasVehicleCargoBonus;
+            if (vehicles != null)
+            {
+                for (int i = 0; i < vehicles.Count; i++)
+                {
+                    var v = vehicles[i];
+                    if (v == null || v.cargo == null) continue;
+                    int kindIdx = (int)v.kind;
+                    if (kindIdx < 0 || kindIdx >= VehicleCatalog.LegacyCargoCapacities.Length) continue;
+                    int[] legacyTiers = VehicleCatalog.LegacyCargoCapacities[kindIdx];
+                    if (v.cargoTier < 0 || v.cargoTier >= legacyTiers.Length) continue;
+                    int legacyBase = legacyTiers[v.cargoTier];
+                    int legacyExpected = hasCargoBonus ? (legacyBase * 120) / 100 : legacyBase;
+                    int newExpected = v.EffectiveCargoCapacity(hasCargoBonus);
+                    if (v.cargo.capacitySlots == legacyExpected && newExpected >= v.cargo.capacitySlots)
+                    {
+                        v.cargo.capacitySlots = newExpected;
+                    }
+                }
+            }
+
+            if (drones != null)
+            {
+                for (int i = 0; i < drones.Count; i++)
+                {
+                    var d = drones[i];
+                    if (d != null && d.cargo != null && d.cargo.capacitySlots == Phase3Catalog.LegacyDroneCargoCapacity)
+                    {
+                        d.cargo.capacitySlots = Phase3Catalog.Phase3DroneCargoCapacity;
+                    }
+                }
+            }
+        }
+
+        // Losslessly expands a valid prefix save (e.g., 9,839 or 16,462 parts -> ~28k parts) without losing
         // wallet, tools, vehicles, perks, or cleared progress, while preserving strict conservation.
         public bool TryExpandFromPrefix(List<Phase3PartState> fullTemplate)
         {
             if (fullTemplate == null || parts == null || parts.Count <= 0 || parts.Count >= fullTemplate.Count)
                 return false;
             if (economy == null || perks == null) return false;
+            UpgradeLegacyCapacities();
             int oldCount = parts.Count;
+
+            bool anyDiffFromCurrent = false;
+            bool allMatchLegacy = true;
+            for (int i = 0; i < oldCount; i++)
+            {
+                var p = parts[i];
+                var t = fullTemplate[i];
+                if (p == null || t == null) return false;
+                if (p.chunkIndex != t.chunkIndex) anyDiffFromCurrent = true;
+                if (p.chunkIndex != WorldChunkGrid.GetLegacy260ChunkIndex(t.position)) allMatchLegacy = false;
+            }
+
+            bool legacy260Detected = anyDiffFromCurrent && allMatchLegacy;
             var prefix = new List<Phase3PartState>(oldCount);
-            for (int i = 0; i < oldCount; i++) prefix.Add(fullTemplate[i]);
+            for (int i = 0; i < oldCount; i++)
+            {
+                var t = fullTemplate[i];
+                if (legacy260Detected)
+                {
+                    var legacyT = FreshPart(t);
+                    legacyT.chunkIndex = WorldChunkGrid.GetLegacy260ChunkIndex(t.position);
+                    prefix.Add(legacyT);
+                }
+                else
+                {
+                    prefix.Add(t);
+                }
+            }
+
             if (!Validate(prefix)) return false;
+
             int oldEarned = (economy.soldRawCount > 0 ? 1 : 0) +
                 Math.Min(14, (int)Math.Floor(ComputeClearRatio() / 0.065f + 0.0001f));
             int expectedOld = Math.Max(migratedDraftFloor, oldEarned);
             if (perks.firstSaleGranted != (economy.soldRawCount > 0) || perks.draftsIssued != expectedOld)
                 return false;
+
+            int prevFloor = migratedDraftFloor;
+            int[] savedLegacyChunks = null;
+            if (legacy260Detected)
+            {
+                savedLegacyChunks = new int[oldCount];
+                for (int i = 0; i < oldCount; i++)
+                {
+                    savedLegacyChunks[i] = parts[i].chunkIndex;
+                    parts[i].chunkIndex = fullTemplate[i].chunkIndex;
+                }
+            }
             if (perks.draftsIssued > migratedDraftFloor)
                 migratedDraftFloor = perks.draftsIssued;
+
             parts.Capacity = fullTemplate.Count;
             for (int i = oldCount; i < fullTemplate.Count; i++)
                 parts.Add(FreshPart(fullTemplate[i]));
-            return Validate(fullTemplate);
+
+            if (!Validate(fullTemplate))
+            {
+                parts.RemoveRange(oldCount, parts.Count - oldCount);
+                migratedDraftFloor = prevFloor;
+                if (savedLegacyChunks != null)
+                {
+                    for (int i = 0; i < oldCount; i++) parts[i].chunkIndex = savedLegacyChunks[i];
+                }
+                return false;
+            }
+            return true;
         }
 
         // Full conservation + tamper validation across Sold + Bag + 3 Vehicles + 4 Drones + Ground == Paid Parts.
@@ -640,7 +738,7 @@ namespace ScrapBreaker.Phase3
             if (economy.wallet + economy.spentTotal != economy.startingGrant + economy.soldBaseValue + economy.soldBonusValue)
                 return false;
             if (!Vec3.IsFinite(playerPos) ||
-                Math.Abs(playerPos.x) > 132f || Math.Abs(playerPos.z) > 132f ||
+                Math.Abs(playerPos.x) > 197f || Math.Abs(playerPos.z) > 197f ||
                 playerPos.y < -14f || playerPos.y > 40f)
                 return false;
 
@@ -648,7 +746,7 @@ namespace ScrapBreaker.Phase3
             if (drones == null || drones.Count != economy.ownedDrones) return false;
             if (economy.gadgetCounts == null || economy.gadgetCounts.Length != 4) return false;
             for (int i = 0; i < 4; i++)
-                if (economy.gadgetCounts[i] < 0 || economy.gadgetCounts[i] > Phase2ShopDefs.MaxCarryPerConsumable) return false;
+                if (economy.gadgetCounts[i] < 0 || economy.gadgetCounts[i] > Phase3Catalog.MaxCarryPerConsumable) return false;
 
             var cache = validation ?? (validation = new ValidationScratch());
             var seenBatchIds = cache.batches;
@@ -689,11 +787,11 @@ namespace ScrapBreaker.Phase3
                 accountedVal += p.stock.TotalBaseValue;
             }
 
-            // Validate drones (strict sequential IDs 1..Count and exact nextDroneId == Count + 1)
+            // Validate drones (strict sequential IDs 1..Count, 24-slot Phase 3 bed, and exact nextDroneId == Count + 1)
             for (int i = 0; i < drones.Count; i++)
             {
                 var d = drones[i];
-                if (d == null || !d.Valid || d.droneId != i + 1 || (uint)d.phase > (uint)DronePhase.Returning) return false;
+                if (d == null || !d.IsValid(true) || d.droneId != i + 1 || (uint)d.phase > (uint)DronePhase.Returning) return false;
                 if (!TrackBatches(d.cargo, seenBatchIds, ref maxBatchId)) return false;
                 accountedRaw += d.cargo.TotalRawCount;
                 accountedVal += d.cargo.TotalBaseValue;
