@@ -259,6 +259,7 @@ namespace ScrapBreaker.Phase3
             }
             state = initial;
             for (int i = 0; i < 3; i++) garages[i] = initial.vehicles[i].garageSlotPos;
+            bool archivedOldLayout = false;
             try
             {
                 disk = new Phase2AtomicSaveStorage(Application.persistentDataPath, SaveFile);
@@ -266,8 +267,17 @@ namespace ScrapBreaker.Phase3
             }
             catch (Exception ex)
             {
-                readOnly = true;
-                Debug.LogWarning("Phase 3 只读试玩，保留主档和备份。 " + ex.Message);
+                if (TryArchiveOutdatedLayoutSave(disk, authoredTemplate.Count))
+                {
+                    archivedOldLayout = true;
+                    state = initial;
+                    Debug.Log("Phase 3 检测到旧版地图存档（部件数与新版不一致），已自动归档并开启新存档。");
+                }
+                else
+                {
+                    readOnly = true;
+                    Debug.LogWarning("Phase 3 只读试玩，保留主档和备份。 " + ex.Message);
+                }
             }
             state.titan.Bind(state.parts);
             armorLeft = state.titan.TotalRemainingArmorParts;
@@ -319,8 +329,37 @@ namespace ScrapBreaker.Phase3
             SetCursor();
             RefreshHUD();
             if (readOnly) Banner("存档不可用 · 只读试玩，原文件已保留");
+            else if (archivedOldLayout) { Banner("检测到新版地图 · 旧档已归档，已开启新存档"); Changed(true); }
             else if (disk.RecoveredFromBackup) { Banner("已从备份恢复世界"); Changed(true); }
             else Banner("左键拆解   ·   右键副功能   ·   V 扫描   ·   F 回收站");
+        }
+
+        // Only archives valid saves from an older map part count so map density updates never trap players in read-only mode.
+        static bool TryArchiveOutdatedLayoutSave(Phase2AtomicSaveStorage storage, int expectedParts)
+        {
+            if (storage == null || !File.Exists(storage.SavePath)) return false;
+            try
+            {
+                var old = JsonUtility.FromJson<Phase3SaveSnapshot>(File.ReadAllText(storage.SavePath));
+                if (old == null || old.schemaVersion != 3 || old.parts == null || old.parts.Count == 0 ||
+                    old.parts.Count == expectedParts) return false;
+                string tag = "phase3_world_old_" + old.parts.Count;
+                string dir = Path.GetDirectoryName(storage.SavePath);
+                string dstMain = Path.Combine(dir, tag + ".json");
+                string dstBak = Path.Combine(dir, tag + ".json.bak");
+                if (File.Exists(dstMain)) File.Delete(dstMain);
+                File.Move(storage.SavePath, dstMain);
+                if (File.Exists(storage.BackupPath))
+                {
+                    if (File.Exists(dstBak)) File.Delete(dstBak);
+                    File.Move(storage.BackupPath, dstBak);
+                }
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         bool UnderChunk(Transform tr)
