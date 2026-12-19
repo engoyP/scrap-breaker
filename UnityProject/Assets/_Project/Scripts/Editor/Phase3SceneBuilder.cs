@@ -991,15 +991,15 @@ namespace ScrapBreaker
                     var lod1Mesh = BuildOrLoadSimplifiedLodMesh(mf.sharedMesh, 9, true, Generated + "LOD/" + name + "_" + i + "_LOD1.asset");
                     if (lod1Mesh != null)
                     {
-                        lod1Renderers.Add(CreateLodChild(mf, lod1Mesh, mat, "_LOD1"));
+                        lod1Renderers.Add(CreateLodChild(inst.transform, mf, lod1Mesh, mat, "_LOD1"));
                     }
                     if (srcTris > 6000)
                     {
-                        // Ultra-light far LOD2 (~150-800 tris, 95-99% reduction) so ALL 16,462 props across the whole 260m map render smoothly at once!
+                        // Ultra-light far LOD2 (~160-1,050 tris, 94-99% reduction) so ALL 16,462 props across the whole 260m map render smoothly at once!
                         var lod2Mesh = BuildOrLoadSimplifiedLodMesh(mf.sharedMesh, isCarProp ? 4 : 6, isCarProp, Generated + "LOD/" + name + "_" + i + "_LOD2.asset");
                         if (lod2Mesh != null)
                         {
-                            lod2Renderers.Add(CreateLodChild(mf, lod2Mesh, mat, "_LOD2"));
+                            lod2Renderers.Add(CreateLodChild(inst.transform, mf, lod2Mesh, mat, "_LOD2"));
                         }
                     }
                 }
@@ -1009,15 +1009,16 @@ namespace ScrapBreaker
             {
                 var lg = inst.GetComponent<LODGroup>();
                 if (!lg) lg = inst.AddComponent<LODGroup>();
-                lg.fadeMode = LODFadeMode.CrossFade;
-                lg.animateCrossFading = true;
+                // Discrete opaque LOD switching: zero dither stipple, 100% Early-Z & SRP Batcher compatible!
+                lg.fadeMode = LODFadeMode.None;
+                lg.animateCrossFading = false;
                 if (lod2Renderers.Count > 0)
                 {
-                    // 0.0001f (~7,000m) ensures ZERO distance culling: every single alive scrap object on the 260m map renders at all times!
+                    // 0.0001f (~7,600m) ensures ZERO distance culling: every single alive scrap object on the 260m map renders at all times!
                     lg.SetLODs(new[]
                     {
-                        new LOD(0.16f, lod0Renderers.ToArray()),
-                        new LOD(0.060f, lod1Renderers.ToArray()),
+                        new LOD(0.13f, lod0Renderers.ToArray()),
+                        new LOD(0.048f, lod1Renderers.ToArray()),
                         new LOD(0.0001f, lod2Renderers.ToArray())
                     });
                 }
@@ -1025,7 +1026,7 @@ namespace ScrapBreaker
                 {
                     lg.SetLODs(new[]
                     {
-                        new LOD(0.12f, lod0Renderers.ToArray()),
+                        new LOD(0.10f, lod0Renderers.ToArray()),
                         new LOD(0.0001f, lod1Renderers.ToArray())
                     });
                 }
@@ -1035,16 +1036,48 @@ namespace ScrapBreaker
             string outPrefab = Generated + name + ".prefab";
             var saved = PrefabUtility.SaveAsPrefabAsset(inst, outPrefab);
             Object.DestroyImmediate(inst);
+
+            // Fail-loud self-check: guarantee every saved LOD level holds valid in-prefab MeshRenderers (never {fileID: 0}!)
+            var savedLg = saved ? saved.GetComponent<LODGroup>() : null;
+            if (savedLg != null)
+            {
+                var savedLods = savedLg.GetLODs();
+                for (int l = 0; l < savedLods.Length; l++)
+                {
+                    var rs = savedLods[l].renderers;
+                    if (rs == null || rs.Length == 0)
+                        throw new InvalidDataException($"Saved prefab {name} LOD{l} has no renderers.");
+                    for (int r = 0; r < rs.Length; r++)
+                    {
+                        if (rs[r] == null || !rs[r].transform.IsChildOf(saved.transform))
+                            throw new InvalidDataException($"Saved prefab {name} LOD{l} renderer[{r}] is null or outside prefab hierarchy.");
+                        var rmf = rs[r].GetComponent<MeshFilter>();
+                        if (rmf == null || rmf.sharedMesh == null || rmf.sharedMesh.vertexCount <= 0)
+                            throw new InvalidDataException($"Saved prefab {name} LOD{l} renderer[{r}] has missing or empty mesh.");
+                    }
+                }
+            }
             return saved;
         }
 
-        static MeshRenderer CreateLodChild(MeshFilter srcFilter, Mesh lodMesh, Material mat, string suffix)
+        static MeshRenderer CreateLodChild(Transform prefabRoot, MeshFilter srcFilter, Mesh lodMesh, Material mat, string suffix)
         {
             var lodGo = new GameObject(srcFilter.gameObject.name + suffix);
-            lodGo.transform.SetParent(srcFilter.transform.parent, false);
-            lodGo.transform.localPosition = srcFilter.transform.localPosition;
-            lodGo.transform.localRotation = srcFilter.transform.localRotation;
-            lodGo.transform.localScale = srcFilter.transform.localScale;
+            if (srcFilter.transform == prefabRoot)
+            {
+                // Root-level glTF MeshFilter: attach LOD child directly under prefabRoot with identity local transform so SaveAsPrefabAsset includes it!
+                lodGo.transform.SetParent(prefabRoot, false);
+                lodGo.transform.localPosition = Vector3.zero;
+                lodGo.transform.localRotation = Quaternion.identity;
+                lodGo.transform.localScale = Vector3.one;
+            }
+            else
+            {
+                lodGo.transform.SetParent(srcFilter.transform.parent, false);
+                lodGo.transform.localPosition = srcFilter.transform.localPosition;
+                lodGo.transform.localRotation = srcFilter.transform.localRotation;
+                lodGo.transform.localScale = srcFilter.transform.localScale;
+            }
             var lmf = lodGo.AddComponent<MeshFilter>();
             lmf.sharedMesh = lodMesh;
             var lmr = lodGo.AddComponent<MeshRenderer>();

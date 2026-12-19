@@ -34,9 +34,29 @@ namespace ScrapBreaker
                     EditorUtility.DisplayDialog("Scrap Breaker", "请先停止 Play 模式再打包独立应用。", "确定");
                 return;
             }
+            if (EditorApplication.isCompiling || EditorApplication.isUpdating)
+            {
+                if (!Application.isBatchMode)
+                    EditorUtility.DisplayDialog("Scrap Breaker", "Unity 正在编译最新脚本，请等右下角转圈结束后再点击打包。", "确定");
+                return;
+            }
 
             string projectRoot = Directory.GetParent(Application.dataPath).FullName;
             string repoRoot = Directory.GetParent(projectRoot).FullName;
+            string editorDll = Path.Combine(projectRoot, "Library", "ScriptAssemblies", "Assembly-CSharp-Editor.dll");
+            string sceneBuilderCs = Path.Combine(projectRoot, "Assets", "_Project", "Scripts", "Editor", "Phase3SceneBuilder.cs");
+            string runtimeBootCs = Path.Combine(projectRoot, "Assets", "_Project", "Scripts", "Phase3", "Runtime", "Phase3RuntimeBootstrap.cs");
+            if (!Application.isBatchMode && File.Exists(editorDll))
+            {
+                DateTime dllUtc = File.GetLastWriteTimeUtc(editorDll).AddSeconds(2);
+                if ((File.Exists(sceneBuilderCs) && File.GetLastWriteTimeUtc(sceneBuilderCs) > dllUtc) ||
+                    (File.Exists(runtimeBootCs) && File.GetLastWriteTimeUtc(runtimeBootCs) > dllUtc))
+                {
+                    AssetDatabase.Refresh();
+                    EditorUtility.DisplayDialog("检测到最新代码", "已触发 Unity 编译最新脚本，请等右下角转圈消失后再点击一次打包，以确保打包的是最新版本！", "好的");
+                    return;
+                }
+            }
 
             // Rebuild latest Phase 3 world so the shipped app always matches the latest layout & shaders.
             Phase3SceneBuilder.BuildPhase3World();

@@ -32,6 +32,8 @@ namespace ScrapBreaker
             bool globalVolume = false;
             foreach (var root in scene.GetRootGameObjects())
             {
+                Check(!root.name.EndsWith("_LOD1", StringComparison.Ordinal) && !root.name.EndsWith("_LOD2", StringComparison.Ordinal),
+                    "orphan LOD object at scene root: " + root.name);
                 boots.AddRange(root.GetComponentsInChildren<Phase3RuntimeBootstrap>(true));
                 foreach (var volume in root.GetComponentsInChildren<Volume>())
                     if (volume.isGlobal && volume.isActiveAndEnabled && volume.sharedProfile) globalVolume = true;
@@ -126,6 +128,20 @@ namespace ScrapBreaker
                 var renderer = tr.GetComponentInChildren<MeshRenderer>(true);
                 Check(collider && collider.enabled && !collider.isTrigger && mesh && mesh.sharedMesh &&
                       renderer && renderer.sharedMaterial, $"part {p.id} hitbox, mesh and material");
+                var lg = tr.GetComponent<LODGroup>();
+                if (lg != null)
+                {
+                    var lods = lg.GetLODs();
+                    Check(lods != null && lods.Length >= 2 && lods[lods.Length - 1].screenRelativeTransitionHeight <= 0.001f,
+                        $"part {p.id} LODGroup full-distance visibility");
+                    for (int l = 0; l < lods.Length; l++)
+                    {
+                        var rs = lods[l].renderers;
+                        Check(rs != null && rs.Length > 0, $"part {p.id} LOD{l} renderers");
+                        for (int r = 0; r < rs.Length; r++)
+                            Check(rs[r] != null && rs[r].transform.IsChildOf(tr), $"part {p.id} LOD{l} valid child renderer");
+                    }
+                }
                 Check(p.zoneId >= 1 && p.zoneId <= 6 && p.requiredToolLevel >= 1 && p.requiredToolLevel <= 8 &&
                       (p.zoneId == 6 || p.requiredToolLevel < 8) &&
                       p.maxHp > 0 && p.pieces >= 3 && p.unitPrice > 0 && p.unitPrice <= 10000 &&
