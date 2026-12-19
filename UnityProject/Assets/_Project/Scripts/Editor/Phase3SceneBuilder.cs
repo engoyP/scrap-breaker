@@ -23,7 +23,8 @@ namespace ScrapBreaker
         static Material litPaletteMat, litHeroMat;
         static Material matAsphalt, matRoad, matConcrete, matRustSteel, matDarkSteel, matPitRock, matHazardPaint;
         static Material matGlowGreen, matGlowCyan, matGlowAmber, matGlowMagenta;
-        static Material matConeAmber, matConeCyan, matConeGreen;
+        static Material matConeAmber, matConeCyan, matConeGreen, matConeMagenta;
+        static Material matWeaponBeam, matWeaponRing, matWeaponGlowParticle;
         static Mesh sharedConeMesh;
 
         [MenuItem("Scrap Breaker/Build Phase 3 World (260m)")]
@@ -160,6 +161,9 @@ namespace ScrapBreaker
             boot.compressedOrbPrefab = orbPrefab;
             boot.loosePickupPrefabs = new[] { pMetal, pCircuit, pGold };
             boot.hitSparks = BuildHitSparks();
+            boot.hitBurst = BuildHitBurst();
+            boot.weaponBeamMaterial = matWeaponBeam;
+            boot.weaponRingMaterial = matWeaponRing;
             ConfigureAudio(boot);
 
             // 9. Populate ~1,500 Ultra-Dense "Scrap Sea" Clustered Parts across T1..T6 (continuous 2-4m spacing, 0 ramp collisions, verified zero-perk Act closure!)
@@ -513,9 +517,10 @@ namespace ScrapBreaker
             SpawnVolumetricCone("Hub_ArchShaftL", new Vector3(-4.2f, 7.8f, -79f), 7.6f, 3.4f, matConeGreen, hubRoot);
             SpawnVolumetricCone("Hub_ArchShaftR", new Vector3(4.2f, 7.8f, -79f), 7.6f, 3.4f, matConeGreen, hubRoot);
 
-            SpawnPointLight("Hub_Light_SafeGreen", new Vector3(14f, 4.5f, -92f), "6EC9A4", 12f, 22f, hubRoot);
-            SpawnPointLight("Hub_Light_WarmWork", new Vector3(0f, 5.5f, -90f), "F2E4CC", 16f, 26f, hubRoot);
-            SpawnPointLight("Hub_Light_GarageCyan", new Vector3(-16f, 4.4f, -98f), "B2CCE0", 12f, 22f, hubRoot);
+            SpawnPointLight("Hub_Light_SafeGreen", new Vector3(14f, 4.5f, -92f), "6EC9A4", 13f, 24f, hubRoot);
+            SpawnPointLight("Hub_Light_WarmWork", new Vector3(0f, 5.5f, -90f), "F5E0BE", 17f, 28f, hubRoot);
+            SpawnPointLight("Hub_Light_NorthArchWarm", new Vector3(0f, 7.2f, -79f), "F0B46A", 14f, 24f, hubRoot);
+            SpawnPointLight("Hub_Light_GarageCyan", new Vector3(-16f, 4.4f, -98f), "A8CBE6", 13f, 24f, hubRoot);
 
             return platform.transform;
         }
@@ -571,6 +576,11 @@ namespace ScrapBreaker
             AddBlock("T1_DividerE", new Vector3(30f, 1.0f, -72f), new Vector3(24f, 2f, 0.6f), matConcrete, root, 0);
             AddBlock("T1_ContainerWallW", new Vector3(-48f, 1.8f, -60f), new Vector3(3.2f, 3.6f, 12f), matRustSteel, root, 0);
             AddBlock("T1_ContainerWallE", new Vector3(52f, 1.8f, -60f), new Vector3(3.2f, 3.6f, 12f), matRustSteel, root, 0);
+            // Warm sodium flank floodlights illuminating the dense Hub-flanking scrap mountains with crisp side-lighting
+            BuildStreetLamp("T1_FlankLampW", new Vector3(-56f, 0f, -86f), matGlowAmber, matConeAmber, root);
+            BuildStreetLamp("T1_FlankLampE", new Vector3(56f, 0f, -86f), matGlowAmber, matConeAmber, root);
+            SpawnPointLight("T1_FlankPoolW", new Vector3(-56f, 7.6f, -86f), "ECA65A", 16f, 30f, root);
+            SpawnPointLight("T1_FlankPoolE", new Vector3(56f, 7.6f, -86f), "ECA65A", 16f, 30f, root);
         }
 
         static void BuildZoneArchitecture_T2Garage(Transform parent)
@@ -622,6 +632,8 @@ namespace ScrapBreaker
             AddRamp("T3_RampSouth", new Vector3(74f, 0f, -6f), new Vector3(74f, 4.5f, 9f), 10f, matRoad, root, 9);
 
             SpawnPointLight("T3_FurnaceLight1", new Vector3(84f, 11f, 20f), "E08B58", 22f, 48f, root);
+            SpawnPointLight("T3_FurnaceMouthGlow", new Vector3(107f, 4.8f, 18f), "FF7B36", 24f, 34f, root);
+            SpawnVolumetricCone("T3_FurnaceShaft", new Vector3(106f, 14.2f, 18f), 14.0f, 6.8f, matConeAmber, root);
         }
 
         static void BuildZoneArchitecture_T4Shipyard(Transform parent)
@@ -650,7 +662,9 @@ namespace ScrapBreaker
             AddDecorBlock("T4_HoistCableR", new Vector3(-76.4f, 14.0f, 102f), new Vector3(0.16f, 10.5f, 0.16f), matRustSteel, root);
             AddDecorBlock("T4_HoistSpreader", new Vector3(-78f, 8.8f, 102f), new Vector3(4.2f, 0.65f, 1.4f), matHazardPaint, root);
 
-            SpawnPointLight("T4_DockLight", new Vector3(-78f, 14f, 96f), "A8CBE0", 22f, 52f, root);
+            SpawnPointLight("T4_DockLight", new Vector3(-78f, 14f, 96f), "A8CBE0", 24f, 54f, root);
+            SpawnVolumetricCone("T4_CraneShaftS", new Vector3(-78f, 19.2f, 92f), 16.0f, 7.2f, matConeCyan, root);
+            SpawnVolumetricCone("T4_CraneShaftN", new Vector3(-78f, 19.2f, 112f), 16.0f, 7.2f, matConeCyan, root);
         }
 
         static void BuildZoneArchitecture_T5EnergyPit(Transform parent)
@@ -669,6 +683,7 @@ namespace ScrapBreaker
             {
                 AddBlock("T5_PylonBody_" + i, pylons[i] + new Vector3(0f, 9f, 0f), new Vector3(2.6f, 18f, 2.6f), matDarkSteel, root, 0);
                 AddBlock("T5_PylonArc_" + i, pylons[i] + new Vector3(0f, 12f, 0f), new Vector3(2.9f, 7f, 0.5f), matGlowMagenta, root, 0);
+                SpawnVolumetricCone("T5_PylonShaft_" + i, pylons[i] + new Vector3(0f, 11.5f, 0f), 11.5f, 5.2f, matConeMagenta, root);
             }
             // High-voltage conduit strip running across pit floor (non-colliding decor so vehicles glide smoothly)
             AddDecorBlock("T5_PitConduit", new Vector3(80f, -7.95f, 102f), new Vector3(86f, 0.1f, 1.4f), matGlowCyan, root);
@@ -763,7 +778,7 @@ namespace ScrapBreaker
                 new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(0.45f, 0.22f), new GradientAlphaKey(0.38f, 0.78f), new GradientAlphaKey(0f, 1f) });
             colLife.color = grad;
             var pr = motes.GetComponent<ParticleSystemRenderer>();
-            pr.sharedMaterial = LoadOrCreateMaterial(SharedGenerated + "BreakChips.mat", "Universal Render Pipeline/Particles/Unlit");
+            pr.sharedMaterial = matWeaponGlowParticle;
             pr.shadowCastingMode = ShadowCastingMode.Off;
             pr.receiveShadows = false;
         }
@@ -925,12 +940,12 @@ namespace ScrapBreaker
         {
             var moon = new GameObject("Moon").AddComponent<Light>();
             moon.type = LightType.Directional;
-            moon.color = Hex("9BB8DC");
-            moon.intensity = 1.05f;
+            moon.color = Hex("A6C4EA");
+            moon.intensity = 1.20f;
             moon.transform.rotation = Quaternion.Euler(38f, -32f, 0f);
             moon.shadows = LightShadows.Soft;
-            moon.shadowBias = 0.04f;
-            moon.shadowNormalBias = 0.35f;
+            moon.shadowBias = 0.035f;
+            moon.shadowNormalBias = 0.28f;
             RenderSettings.sun = moon;
 
             // Align skybox moon disc & Mie scatter halo with the exact directional light angle
@@ -938,13 +953,13 @@ namespace ScrapBreaker
             skyMat.SetVector("_MoonDir", new Vector4(toMoon.x, toMoon.y, toMoon.z, 0f));
             RenderSettings.skybox = skyMat;
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = Hex("243042");
-            RenderSettings.ambientEquatorColor = Hex("1D232E");
-            RenderSettings.ambientGroundColor = Hex("111419");
-            RenderSettings.reflectionIntensity = 1.0f;
+            RenderSettings.ambientSkyColor = Hex("2B3B54");
+            RenderSettings.ambientEquatorColor = Hex("1F2735");
+            RenderSettings.ambientGroundColor = Hex("0F131A");
+            RenderSettings.reflectionIntensity = 1.18f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
-            RenderSettings.fogColor = Hex("111822");
+            RenderSettings.fogColor = Hex("121B28");
             RenderSettings.fogDensity = 0.0018f;
 
             // Global sky reflection probe so brushed steel & rain-damp puddles reflect the moonlit sky cleanly
@@ -954,8 +969,8 @@ namespace ScrapBreaker
             probe.mode = ReflectionProbeMode.Realtime;
             probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
             probe.size = new Vector3(280f, 90f, 280f);
-            probe.resolution = 128;
-            probe.intensity = 1.0f;
+            probe.resolution = 256;
+            probe.intensity = 1.18f;
             probe.clearFlags = ReflectionProbeClearFlags.Skybox;
 
             var vol = new GameObject("ColdNight_GlobalVolume").AddComponent<Volume>();
@@ -1271,34 +1286,73 @@ namespace ScrapBreaker
             var main = sparks.main;
             main.loop = false;
             main.playOnAwake = false;
-            main.maxParticles = 128;
-            main.startLifetime = new ParticleSystem.MinMaxCurve(0.22f, 0.46f);
-            main.startSpeed = new ParticleSystem.MinMaxCurve(3.4f, 7.6f);
-            main.startSize = new ParticleSystem.MinMaxCurve(0.055f, 0.11f);
-            main.startColor = new ParticleSystem.MinMaxGradient(Hex("FFF2C2"), Hex("FFA028"));
+            main.maxParticles = 256;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.20f, 0.44f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(3.6f, 8.2f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.055f, 0.115f);
+            main.startColor = Color.white;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.gravityModifier = 1.35f;
+            main.gravityModifier = 1.25f;
             var shape = sparks.shape;
             shape.shapeType = ParticleSystemShapeType.Sphere;
-            shape.radius = 0.18f;
+            shape.radius = 0.16f;
             var colLife = sparks.colorOverLifetime;
             colLife.enabled = true;
             var grad = new Gradient();
             grad.SetKeys(
-                new[] { new GradientColorKey(Hex("FFF8DC"), 0f), new GradientColorKey(Hex("FF9B24"), 0.42f), new GradientColorKey(Hex("9E2C12"), 1f) },
-                new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.95f, 0.55f), new GradientAlphaKey(0f, 1f) });
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 0.65f), new GradientColorKey(new Color(0.55f, 0.55f, 0.55f), 1f) },
+                new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.95f, 0.50f), new GradientAlphaKey(0f, 1f) });
             colLife.color = grad;
             var sizeLife = sparks.sizeOverLifetime;
             sizeLife.enabled = true;
-            sizeLife.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 1f, 1f, 0.15f));
+            sizeLife.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.EaseInOut(0f, 1f, 1f, 0.12f));
             var pr = sparks.GetComponent<ParticleSystemRenderer>();
             pr.renderMode = ParticleSystemRenderMode.Stretch;
-            pr.velocityScale = 0.085f;
-            pr.lengthScale = 1.65f;
+            pr.velocityScale = 0.09f;
+            pr.lengthScale = 1.85f;
             pr.shadowCastingMode = ShadowCastingMode.Off;
             pr.receiveShadows = false;
-            pr.sharedMaterial = LoadOrCreateMaterial(SharedGenerated + "BreakChips.mat", "Universal Render Pipeline/Particles/Unlit");
+            pr.sharedMaterial = matWeaponGlowParticle;
             return sparks;
+        }
+
+        static ParticleSystem BuildHitBurst()
+        {
+            var burst = new GameObject("Phase3_HitBurst").AddComponent<ParticleSystem>();
+            burst.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var main = burst.main;
+            main.loop = false;
+            main.playOnAwake = false;
+            main.maxParticles = 220;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.18f, 0.48f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(1.2f, 4.4f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.14f, 0.34f);
+            main.startColor = Color.white;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.gravityModifier = -0.15f;
+            var shape = burst.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 0.22f;
+            var colLife = burst.colorOverLifetime;
+            colLife.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 0.48f), new GradientColorKey(new Color(0.42f, 0.42f, 0.42f), 1f) },
+                new[] { new GradientAlphaKey(0.95f, 0f), new GradientAlphaKey(0.75f, 0.42f), new GradientAlphaKey(0f, 1f) });
+            colLife.color = grad;
+            var sizeLife = burst.sizeOverLifetime;
+            sizeLife.enabled = true;
+            var curve = new AnimationCurve(
+                new Keyframe(0f, 0.45f),
+                new Keyframe(0.28f, 1.15f),
+                new Keyframe(1f, 0.08f));
+            sizeLife.size = new ParticleSystem.MinMaxCurve(1f, curve);
+            var pr = burst.GetComponent<ParticleSystemRenderer>();
+            pr.renderMode = ParticleSystemRenderMode.Billboard;
+            pr.shadowCastingMode = ShadowCastingMode.Off;
+            pr.receiveShadows = false;
+            pr.sharedMaterial = matWeaponGlowParticle;
+            return burst;
         }
 
         static void ConfigureAudio(Phase3RuntimeBootstrap boot)
@@ -1443,18 +1497,18 @@ namespace ScrapBreaker
             var metalTex = ConfigurePaletteMap("metallic_smooth", false);
             var emissiveTex = ConfigurePaletteMap("emission", true);
 
-            // Custom IndustrialPropPBR for 9,839 scrap props: brushed steel/matte grain, per-prop weathering, Fresnel rim & GPU instancing!
+            // Custom IndustrialPropPBR for 16,462 scrap props: brushed steel/matte grain, rain-dew sheen, per-prop weathering, Fresnel rim & GPU instancing!
             litPaletteMat = LoadOrCreateMaterial(SharedGenerated + "ColdNightLit.mat", "ScrapBreaker/IndustrialPropPBR");
             litPaletteMat.SetTexture("_BaseMap", albedoTex);
             litPaletteMat.SetTexture("_MetallicGlossMap", metalTex);
             litPaletteMat.SetTexture("_EmissionMap", emissiveTex);
-            litPaletteMat.SetColor("_EmissionColor", Color.white * 1.15f);
-            litPaletteMat.SetFloat("_Smoothness", 0.72f);
-            litPaletteMat.SetFloat("_WearStrength", 0.28f);
+            litPaletteMat.SetColor("_EmissionColor", Color.white * 1.18f);
+            litPaletteMat.SetFloat("_Smoothness", 0.74f);
+            litPaletteMat.SetFloat("_WearStrength", 0.27f);
             litPaletteMat.SetFloat("_GrainScale", 6.5f);
             litPaletteMat.SetFloat("_BumpStrength", 0.22f);
-            litPaletteMat.SetFloat("_RimStrength", 0.20f);
-            litPaletteMat.SetColor("_RimColor", Hex("5892BD"));
+            litPaletteMat.SetFloat("_RimStrength", 0.24f);
+            litPaletteMat.SetColor("_RimColor", Hex("66A4D4"));
             litPaletteMat.SetFloat("_InstanceTintVar", 0.11f);
             litPaletteMat.enableInstancing = true;
 
@@ -1463,13 +1517,13 @@ namespace ScrapBreaker
             litHeroMat.SetTexture("_BaseMap", albedoTex);
             litHeroMat.SetTexture("_MetallicGlossMap", metalTex);
             litHeroMat.SetTexture("_EmissionMap", emissiveTex);
-            litHeroMat.SetColor("_EmissionColor", Color.white * 1.22f);
-            litHeroMat.SetFloat("_Smoothness", 0.78f);
-            litHeroMat.SetFloat("_WearStrength", 0.16f);
+            litHeroMat.SetColor("_EmissionColor", Color.white * 1.28f);
+            litHeroMat.SetFloat("_Smoothness", 0.82f);
+            litHeroMat.SetFloat("_WearStrength", 0.15f);
             litHeroMat.SetFloat("_GrainScale", 7.2f);
             litHeroMat.SetFloat("_BumpStrength", 0.18f);
-            litHeroMat.SetFloat("_RimStrength", 0.26f);
-            litHeroMat.SetColor("_RimColor", Hex("6AA8D4"));
+            litHeroMat.SetFloat("_RimStrength", 0.30f);
+            litHeroMat.SetColor("_RimColor", Hex("7CC0EC"));
             litHeroMat.SetFloat("_InstanceTintVar", 0.0f);
             litHeroMat.enableInstancing = true;
 
@@ -1483,32 +1537,62 @@ namespace ScrapBreaker
             matHazardPaint = MakeWorldPbrMat("P3_HazardPaint", "B8842E", "6E4E1B", 0.04f, 0.14f, 0.16f, 4.0f, 0.35f, 0.50f, 0.22f, 0.30f, 0.0f);
 
             // Grounded industrial practical emissives (restrained HDR so Bloom only halos true light fixtures)
-            matGlowGreen = MakeEmissiveMat("P3_GlowGreen", "38B884", 1.25f);
-            matGlowCyan = MakeEmissiveMat("P3_GlowCyan", "3CBAD4", 1.45f);
-            matGlowAmber = MakeEmissiveMat("P3_GlowAmber", "E69B4C", 1.35f);
-            matGlowMagenta = MakeEmissiveMat("P3_GlowMagenta", "8E52C4", 1.30f);
+            matGlowGreen = MakeEmissiveMat("P3_GlowGreen", "38B884", 1.28f);
+            matGlowCyan = MakeEmissiveMat("P3_GlowCyan", "3CBAD4", 1.50f);
+            matGlowAmber = MakeEmissiveMat("P3_GlowAmber", "E69B4C", 1.40f);
+            matGlowMagenta = MakeEmissiveMat("P3_GlowMagenta", "9A58D6", 1.38f);
 
-            // Soft additive volumetric light cone materials for street lamps, Hub arch & Titan towers
-            matConeAmber = MakeVolumetricConeMat("P3_ConeAmber", new Color(0.95f, 0.68f, 0.34f, 0.17f));
-            matConeCyan = MakeVolumetricConeMat("P3_ConeCyan", new Color(0.28f, 0.76f, 0.92f, 0.15f));
-            matConeGreen = MakeVolumetricConeMat("P3_ConeGreen", new Color(0.24f, 0.80f, 0.58f, 0.14f));
+            // Soft additive volumetric light cone materials for street lamps, Hub arch, shipyard cranes, pit pylons & Titan towers
+            matConeAmber = MakeVolumetricConeMat("P3_ConeAmber", new Color(0.95f, 0.68f, 0.34f, 0.18f));
+            matConeCyan = MakeVolumetricConeMat("P3_ConeCyan", new Color(0.28f, 0.78f, 0.96f, 0.16f));
+            matConeGreen = MakeVolumetricConeMat("P3_ConeGreen", new Color(0.24f, 0.82f, 0.60f, 0.15f));
+            matConeMagenta = MakeVolumetricConeMat("P3_ConeMagenta", new Color(0.68f, 0.34f, 0.92f, 0.15f));
+
+            // Dedicated HDR additive materials for all 8 weapon attack VFX (beams, slash arcs, shockwave rings & glowing sparks/orbs)
+            matWeaponBeam = LoadOrCreateMaterial(SharedGenerated + "WeaponBeam.mat", "ScrapBreaker/WeaponEnergyVFX");
+            matWeaponBeam.SetFloat("_CorePower", 4.2f);
+            matWeaponBeam.SetFloat("_ScrollSpeed", 8.5f);
+            matWeaponBeam.SetFloat("_PulseFreq", 3.5f);
+            matWeaponBeam.SetFloat("_PulseAmp", 0.28f);
+            matWeaponBeam.SetFloat("_CoreWhite", 0.62f);
+            matWeaponBeam.SetFloat("_EdgeFade", 0.06f);
+
+            matWeaponRing = LoadOrCreateMaterial(SharedGenerated + "WeaponRing.mat", "ScrapBreaker/WeaponEnergyVFX");
+            matWeaponRing.SetFloat("_CorePower", 3.4f);
+            matWeaponRing.SetFloat("_ScrollSpeed", 4.2f);
+            matWeaponRing.SetFloat("_PulseFreq", 6.0f);
+            matWeaponRing.SetFloat("_PulseAmp", 0.22f);
+            matWeaponRing.SetFloat("_CoreWhite", 0.48f);
+            matWeaponRing.SetFloat("_EdgeFade", 0.0f);
+
+            matWeaponGlowParticle = LoadOrCreateMaterial(SharedGenerated + "WeaponGlowParticle.mat", "ScrapBreaker/WeaponGlowParticle");
+            matWeaponGlowParticle.SetFloat("_CorePower", 3.8f);
+            matWeaponGlowParticle.SetFloat("_CoreWhite", 0.56f);
+            matWeaponGlowParticle.SetFloat("_GlowBoost", 2.35f);
 
             skyMat = LoadOrCreateMaterial(SharedGenerated + "NightSky.mat", "ScrapBreaker/ColdNight");
 
-            // Filmic industrial color grading: ACES + balanced exposure/contrast + tight Bloom + subtle Vignette
+            // Filmic industrial color grading: ACES + SplitToning (cold shadows / warm highlights) + WhiteBalance + optical Bloom
             volumeProfile = LoadOrCreateData<VolumeProfile>(SharedGenerated + "ColdNightVolume.asset");
             var bloom = GetOrAddVolumeSetting<Bloom>(volumeProfile);
-            bloom.threshold.Override(1.28f);
-            bloom.intensity.Override(0.24f);
-            bloom.scatter.Override(0.62f);
+            bloom.threshold.Override(1.15f);
+            bloom.intensity.Override(0.30f);
+            bloom.scatter.Override(0.66f);
             GetOrAddVolumeSetting<Tonemapping>(volumeProfile).mode.Override(TonemappingMode.ACES);
             var grade = GetOrAddVolumeSetting<ColorAdjustments>(volumeProfile);
-            grade.postExposure.Override(0.12f);
-            grade.contrast.Override(14f);
-            grade.saturation.Override(-5f);
+            grade.postExposure.Override(0.16f);
+            grade.contrast.Override(16f);
+            grade.saturation.Override(2f);
+            var split = GetOrAddVolumeSetting<SplitToning>(volumeProfile);
+            split.shadows.Override(Hex("1D2C42"));
+            split.highlights.Override(Hex("FFF1DF"));
+            split.balance.Override(-12f);
+            var wb = GetOrAddVolumeSetting<WhiteBalance>(volumeProfile);
+            wb.temperature.Override(-3f);
+            wb.tint.Override(2f);
             var vignette = GetOrAddVolumeSetting<Vignette>(volumeProfile);
-            vignette.intensity.Override(0.24f);
-            vignette.smoothness.Override(0.48f);
+            vignette.intensity.Override(0.22f);
+            vignette.smoothness.Override(0.50f);
             foreach (var c in volumeProfile.components) EditorUtility.SetDirty(c);
         }
 

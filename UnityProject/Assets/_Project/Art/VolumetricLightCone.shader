@@ -80,12 +80,15 @@ Shader "ScrapBreaker/VolumetricLightCone"
                 half edge = pow(saturate(abs(dot(nWS, viewDir))), _Softness);
                 // UV.y = 1 at lamp source, 0 at ground; soft feather near both ends
                 half vFade = pow(saturate(IN.uv.y), _VerticalPower) * smoothstep(0.0, 0.18, IN.uv.y) * (1.0 - smoothstep(0.88, 1.0, IN.uv.y));
+                // Gentle drifting cold-night mist variation so light shafts softly breathe
+                half mist = (half)(0.84 + 0.16 * sin(IN.positionWS.y * 0.72 - _Time.y * 0.55 + IN.positionWS.x * 0.28) *
+                                                 cos(IN.positionWS.z * 0.34 + _Time.y * 0.35));
                 // Avoid harsh clipping when player walks right through a light cone
                 half camFade = smoothstep(0.6, _NearFade, dist);
                 // Distant atmospheric attenuation
-                half farFade = 1.0 - smoothstep(65.0, 155.0, dist);
+                half farFade = 1.0 - smoothstep(75.0, 175.0, dist);
 
-                half alpha = _Color.a * edge * vFade * camFade * farFade;
+                half alpha = _Color.a * edge * vFade * mist * camFade * farFade;
                 return half4(_Color.rgb * alpha, 0.0);
             }
             ENDHLSL

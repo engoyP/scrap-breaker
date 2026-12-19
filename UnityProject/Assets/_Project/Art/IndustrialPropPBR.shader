@@ -178,9 +178,11 @@ Shader "ScrapBreaker/IndustrialPropPBR"
                 float3 g1 = ValueNoiseGrad(grainUV);
                 float3 macro = ValueNoiseGrad(pUV * 1.45 + float2(0.73, 1.31));
 
-                // Subtle bottom-contact grounding grime & upward dust accumulation
-                half contactAO = lerp((half)0.80, (half)1.0, (half)smoothstep(-0.08, 0.36, IN.positionOS.y));
+                // Subtle bottom-contact grounding grime, upward dust & cold-night rain-dew dampness
+                half contactAO = lerp((half)0.76, (half)1.0, (half)smoothstep(-0.08, 0.38, IN.positionOS.y));
+                half topFacing = saturate(nWS.y);
                 half topDust = saturate(nWS.y * 0.65 + 0.15) * (half)(macro.x * 0.18);
+                half topDew = smoothstep((half)0.58, (half)0.94, topFacing) * (half)(0.42 + macro.x * 0.58) * ((half)1.0 - saturate(emLum * 2.0));
                 half grimeMask = saturate((half)macro.x * 0.65 + (half)(1.0 - g1.x) * 0.35 + (1.0 - contactAO) * 0.55);
                 grimeMask *= (1.0 - saturate(emLum * 2.0));
 
@@ -190,29 +192,30 @@ Shader "ScrapBreaker/IndustrialPropPBR"
                                       1.0 + varSigned * _InstanceTintVar * 0.45,
                                       1.0 - varSigned * _InstanceTintVar * 0.35);
 
-                // Industrial rust/soot darkening in crevices + subtle scratched edge sheen on metals
-                half3 grimeColor = lerp(half3(0.07, 0.08, 0.095), half3(0.16, 0.095, 0.065), baseMetal);
+                // Industrial rust/soot darkening in crevices + scratched edge metallic sheen
+                half3 grimeColor = lerp(half3(0.065, 0.075, 0.092), half3(0.155, 0.09, 0.06), baseMetal);
                 half3 albedo = baseAlbedo * tintVar;
                 albedo = lerp(albedo, grimeColor, grimeMask * _WearStrength);
                 albedo *= (0.93 + (half)g1.x * 0.13);
                 albedo = lerp(albedo, albedo + half3(0.035, 0.042, 0.052), topDust * 0.55);
+                albedo *= lerp((half)1.0, (half)0.89, topDew * (half)0.55);
 
-                // Physically grounded roughness breakup (kills plastic toy sheen on wood/rubber, adds oil sheen on steel)
+                // Physically grounded roughness breakup + night-dew top sheen so scrap mountains glint in moonlight & weapon flashes!
                 half smoothBreakup = ((half)macro.x - (half)0.48) * 0.24 - (half)g1.x * 0.08;
-                half smoothness = saturate(baseSmooth + smoothBreakup - grimeMask * 0.16);
-                half metallic = saturate(baseMetal * (1.0 - grimeMask * 0.32));
+                half smoothness = saturate(baseSmooth + smoothBreakup - grimeMask * 0.16 + topDew * (half)0.17);
+                half metallic = saturate(baseMetal * (1.0 - grimeMask * 0.28));
 
                 // Distance-faded analytic object-space micro-normal transformed cleanly to world space (zero shimmer past 24m!)
-                float detailFade = 1.0 - smoothstep(10.0, 24.0, viewDist);
+                float detailFade = 1.0 - smoothstep(10.0, 26.0, viewDist);
                 float2 dH = (g1.yz * 0.65 + macro.yz * 0.35) * (_BumpStrength * detailFade);
                 float3 bumpOS = absNOS.y >= max(absNOS.x, absNOS.z) ? float3(dH.x, 0.0, dH.y) * (nOS.y >= 0.0 ? 1.0 : -1.0) :
                                 (absNOS.x >= absNOS.z ? float3(0.0, dH.y, dH.x) * (nOS.x >= 0.0 ? 1.0 : -1.0) :
                                  float3(dH.x, dH.y, 0.0) * (nOS.z >= 0.0 ? 1.0 : -1.0));
                 float3 finalNormalWS = normalize(TransformObjectToWorldNormal(normalize(nOS - bumpOS)));
 
-                // Subtle cold-moonlight Fresnel edge rim on industrial metal/silhouette faces
-                half fresnel = pow(1.0 - saturate(dot(finalNormalWS, viewDirWS)), 3.2);
-                half rimMask = fresnel * _RimStrength * (0.35 + baseMetal * 0.65) * (0.45 + saturate(finalNormalWS.y) * 0.55);
+                // Crisp cold-moonlight Fresnel edge rim for dramatic multi-tier silhouette separation across the 260m yard
+                half fresnel = pow(1.0 - saturate(dot(finalNormalWS, viewDirWS)), 2.9);
+                half rimMask = fresnel * _RimStrength * (0.42 + baseMetal * 0.58) * (0.40 + saturate(finalNormalWS.y) * 0.60);
                 half3 rimEmission = _RimColor.rgb * rimMask * (1.0 - saturate(emLum));
 
                 InputData inputData = (InputData)0;

@@ -26,6 +26,9 @@ namespace ScrapBreaker.Phase3
         public GameObject compressedOrbPrefab;
         public GameObject[] loosePickupPrefabs;
         public ParticleSystem hitSparks;
+        public ParticleSystem hitBurst;
+        public Material weaponBeamMaterial;
+        public Material weaponRingMaterial;
 
         public AudioSource sfxSource;
         public AudioSource bgmSourceA;
@@ -688,6 +691,7 @@ namespace ScrapBreaker.Phase3
             fallingCount = scanCount = pickupCombo = pendingPickup = streak = popupCursor = 0;
             scanEnd = pickupComboUntil = comboTime = comboGroup.alpha = 0;
             for (int i = 0; i < popups.Length; i++) popups[i].life = popups[i].group.alpha = 0;
+            ClearAllVfx();
             lastCompleted = lastTool = lastGadget = -1;
             EnterGame(true);
         }
@@ -699,8 +703,7 @@ namespace ScrapBreaker.Phase3
             speed = 0;
             SetCursor();
             Active(toolViews[state.equippedToolIndex],false);
-            for (int i = 0; i < beams.Length; i++) beams[i].enabled = false;
-            hitSparks.Clear();
+            ClearAllVfx();
             playCameraPosition = head.localPosition;
             playCameraRotation = head.localRotation;
             playFov = eye.fieldOfView;
@@ -1378,17 +1381,47 @@ namespace ScrapBreaker.Phase3
             charge = recoil = 0;
             Pose();
         }
-        float stepPhase, gait;
+        float stepPhase, gait, sawBuzz;
+        int swingSide = 1;
         void Pose()
         {
             int t = state.equippedToolIndex;
             Transform model = toolViews[t].transform;
-            float kick = t == 0 ? 60 : t == 2 ? 17 : 5;
+            float kick = t == 0 ? 64f : t == 1 ? 8f : t == 2 ? 19f : t == 6 ? 14f : 6f;
             var offset = t == 0 ? new Vector3(.31f,-.31f,.58f) : new Vector3(.32f,-.30f,.46f);
             float sway = gait*Mathf.Sin(stepPhase);
             float lift = .004f*Mathf.Sin(elapsed*1.95f) + .007f*gait*Mathf.Sin(stepPhase*2);
-            model.localPosition = offset + new Vector3(.011f*sway,lift,-recoil*.09f-charge*.04f);
-            model.localRotation = Quaternion.Euler((t == 0 ? 14 : -6) + recoil*kick-charge*22,-17,(t == 0 ? 16 : 0)+sway*.8f);
+            float buzzX = 0f, buzzY = 0f, kickZ = -recoil*.09f - charge*.045f, kickX = 0f, rollExtra = 0f;
+            if (t == 0)
+            {
+                kickX = -recoil * .06f * swingSide;
+                rollExtra = recoil * 22f * swingSide - charge * 18f;
+            }
+            else if (t == 1 && sawBuzz > 0f)
+            {
+                buzzX = Mathf.Sin(elapsed * 92f) * .007f * sawBuzz;
+                buzzY = Mathf.Cos(elapsed * 108f) * .006f * sawBuzz;
+                kickZ += .035f * sawBuzz;
+            }
+            else if (t == 2)
+            {
+                kickZ = -recoil * .14f;
+            }
+            else if (t == 3 || t == 5 || t == 7)
+            {
+                float hum = recoil * .005f;
+                buzzX = Mathf.Sin(elapsed * 78f) * hum;
+                buzzY = Mathf.Cos(elapsed * 86f) * hum;
+            }
+            else if (t == 6)
+            {
+                kickZ = -recoil * .12f;
+            }
+            model.localPosition = offset + new Vector3(.011f*sway + kickX + buzzX, lift + buzzY, kickZ);
+            model.localRotation = Quaternion.Euler(
+                (t == 0 ? 14f : -6f) + recoil*kick - charge*24f,
+                -17f + (t == 0 ? -recoil*18f*swingSide : 0f),
+                (t == 0 ? 16f : 0f) + sway*.8f + rollExtra);
         }
 
         void Aim()
@@ -1461,31 +1494,36 @@ namespace ScrapBreaker.Phase3
             bool cutting = SawHeat.Tick(ref clock.heat,ref clock.hot,dt,0,saw && left,saw && secondary,saw && valid);
             if (clock.hot && !wasHot) Sound(sfxSawOverheat);
             SawSound(cutting && left);
+            sawBuzz = Mathf.MoveTowards(sawBuzz, (saw && cutting && left) ? 1f : 0f, dt * 10f);
             if (driving >= 0)
             {
                 if (recalled || driving != 1) return;
-                if (right) Beam(6,End(8.5f),.13f,.08f);
+                if (right) PlayMagnetVortex(End(8.5f), 8.5f);
                 if (!left || clock.primary > 0) return;
                 clock.primary = .14f;
                 int level = Ride.GetMountedDrillLevel(Money.highestToolLevel);
                 hits.Clear();
                 Add(Target(8.5f),Phase3Catalog.Tools[level-1].baseDps*.14f,true);
+                Vector3 drillEnd = End(8.5f);
                 if (Resolve(level,DamageType.Blunt,DamageSourceKind.VehicleAttachment,2000))
                 {
-                    Sparks(contact);
+                    PlayVehicleDrillVfx(drillEnd);
                     Sound(sfxBreakerHit,.42f);
                 }
                 return;
             }
             if (t == 0 && right && clock.secondary[t] <= 0)
+            {
                 charge = Mathf.Min(1,charge+dt*1.5f);
+                FlashMuzzle(lightColors[0], .6f + charge * 1.6f, 5f, .08f);
+            }
             if (t == 0) secondary = !suppressFire && Input.GetMouseButtonUp(1) && charge > 0 && clock.primary <= 0;
             Pose();
 
             if (t == 6 && right)
             {
                 float pullRange = 18 * Perks.SingularityRadiusMultiplier;
-                Beam(6,End(pullRange),.22f,.1f);
+                PlayMagnetVortex(End(pullRange), pullRange);
                 for (int i = 0; i < state.groundPiles.Count; i++)
                 {
                     var pile = state.groundPiles[i];
@@ -1506,14 +1544,15 @@ namespace ScrapBreaker.Phase3
             Vector3 point = End(reach);
             bool continuous = spec.continuous && !secondary;
             float amount = secondary ? spec.secondaryDamage : continuous ? spec.baseDps * spec.primaryInterval : spec.primaryDamage;
+            float hammerCharge = charge;
             if (t == 0 && secondary) amount = Mathf.Lerp(spec.primaryDamage,spec.secondaryDamage,charge);
             if (t == 1 && target != null && (target.isWood || target.requiredToolLevel <= 2)) amount *= 1.3f;
             amount *= Perks.DamageMultiplier * (clock.relay > 0 ? 1.15f : 1) * (Perks.oneShotNextHitBonus ? 1.1f : 1);
             float directAmount = weak ? amount * Perks.WeakpointDamageMultiplier : amount;
             float radius = spec.aoeRadius;
             var source = DamageSourceKind.ToolNormal;
+            bool thermalMeltdown = false;
             hits.Clear();
-            if (t >= 3) Beam(t,point,continuous ? .065f : .17f,continuous ? .145f : .26f);
             switch (t)
             {
                 case 2:
@@ -1525,23 +1564,21 @@ namespace ScrapBreaker.Phase3
                     }
                     break;
                 case 3:
-                    bool burst = !secondary && target != null && target.meltStacks >= 4;
-                    Add(target,burst ? directAmount*2 : directAmount,true,weak);
-                    if (secondary || burst) Area(point,radius,amount*.7f,target);
+                    thermalMeltdown = !secondary && target != null && target.meltStacks >= 4;
+                    Add(target,thermalMeltdown ? directAmount*2 : directAmount,true,weak);
+                    if (secondary || thermalMeltdown) Area(point,radius,amount*.7f,target);
                     break;
                 case 4:
                     if (!secondary || (target != null && target.resonantMarked)) Add(target,directAmount,true,weak);
                     Cone(reach,.78f,amount,secondary);
-                    Pulse(point,4,radius);
                     break;
                 case 5:
                     Add(target,directAmount,true,weak);
-                    if (secondary) { Cone(reach,.64f,amount,false); Pulse(point,5,radius); }
+                    if (secondary) Cone(reach,.64f,amount,false);
                     break;
                 case 6:
                     Add(target,directAmount,true,weak);
                     Area(point,radius,amount*.75f,target);
-                    Pulse(point,t,radius);
                     break;
                 case 7:
                     if (secondary)
@@ -1549,7 +1586,6 @@ namespace ScrapBreaker.Phase3
                         source = DamageSourceKind.OrbitalStrike;
                         Add(target,amount,true);
                         Area(point,radius,amount*.75f,target);
-                        Orbital(point);
                     }
                     else
                     {
@@ -1560,15 +1596,16 @@ namespace ScrapBreaker.Phase3
                     break;
                 default: Add(target,directAmount,true,weak); break;
             }
-            recoil = continuous ? .13f : 1;
+            if (t == 0) swingSide = -swingSide;
+            recoil = continuous ? .16f : 1;
             charge = 0;
             clock.primary = spec.primaryInterval;
             if (secondary) { clock.secondary[t] = spec.secondaryCooldown * Perks.CooldownMultiplier; Changed(); }
             bool success = Resolve(spec.level,spec.damageType,source,directAmount*2,spec.producesCompressed);
+            PlayWeaponAttackVfx(t, secondary, point, reach, radius, success, thermalMeltdown, hammerCharge);
             if (success)
             {
                 Perks.oneShotNextHitBonus = false;
-                Sparks(point);
                 if (t == 3 && !secondary && target != null && target.hp > 0 && valid)
                     target.meltStacks = (target.meltStacks+1)%5;
                 if (t == 4)
@@ -1581,7 +1618,12 @@ namespace ScrapBreaker.Phase3
                     nextSound = elapsed+.17f;
                 }
             }
-            else if (target != null && elapsed >= nextSound) { Sound(sfxHitBlocked); nextSound = elapsed+.35f; }
+            else if (target != null && elapsed >= nextSound)
+            {
+                EmitSparksEx(point, new Color(0.65f, 0.85f, 1.0f, 1f), 5, (head.position - point).normalized, 3.2f, 6.2f, .04f, .075f, .14f, .28f, .10f);
+                Sound(sfxHitBlocked);
+                nextSound = elapsed+.35f;
+            }
         }
 
         bool Resolve(int level,DamageType type,DamageSourceKind source,float budget,bool compressed = false,bool deferTitanRefresh = false)
@@ -1637,6 +1679,8 @@ namespace ScrapBreaker.Phase3
                         EnqueueUnsupportedAbove(U(r.part.position));
                 }
                 RegisterBreaks(broken);
+                if (source == DamageSourceKind.ToolNormal || source == DamageSourceKind.QuantumHandheld)
+                    EmitBreakShatter(contact, state.equippedToolIndex, broken);
                 Sound(sfxBreakBurst);
                 AddTrauma(.38f);
                 HitStop(.032f, .12f);
@@ -1755,7 +1799,7 @@ namespace ScrapBreaker.Phase3
                     ref state.nextBatchId,ref state.nextPileId);
                 if (n == 0) { Banner("附近没有可压缩的松散零件"); return; }
                 Sound(sfxBlackHolePull);
-                Pulse(U(center),6,6);
+                PlayBlackHoleVfx(U(center), 6.5f);
                 Sound(sfxBlackHoleCollapse);
             }
             else
@@ -1778,7 +1822,7 @@ namespace ScrapBreaker.Phase3
                 }
                 if (count == 0) { Banner("范围内没有可作用的部件"); return; }
                 Sound(acid ? sfxAcidSplash : sfxCryoSpray);
-                Pulse(U(center),acid ? 4 : 5,5);
+                PlayGadgetSplashVfx(U(center), acid);
             }
             Money.ConsumeGadget(g);
             Changed();
@@ -1835,8 +1879,7 @@ namespace ScrapBreaker.Phase3
                 Add(a,C4Service.SplashDamage*blastMult);
                 Add(b,C4Service.SplashDamage*blastMult);
                 Resolve(c.hardnessCap,DamageType.Explosive,DamageSourceKind.GadgetExplosive,1800*blastMult,false,true);
-                Pulse(U(c.fallbackPosition),3,range);
-                Sparks(U(c.fallbackPosition));
+                PlayC4BlastVfx(U(c.fallbackPosition), range);
                 AddTrauma(.60f);
                 Sound(sfxC4Explode);
             }
@@ -1852,17 +1895,56 @@ namespace ScrapBreaker.Phase3
 
         // Presentation is independent of the number of raw pieces and of the simulation clock.
         const int ProxyLimit = 300;
+        const int BeamCount = 9; // 0:main, 1:accent, 2:ringA, 3:ringB, 4:orbitalCore, 5:orbitalHelix, 6..8:arcs[0..2]
+        const int MainPts = 16, RingPts = 40, OrbitalPts = 20, HelixPts = 32, ArcPts = 8;
         readonly List<Transform>[] pool = new List<Transform>[6];
         readonly int[] used = new int[6], previousUsed = new int[6];
         readonly int[] proxyIndices = new int[ProxyLimit];
         readonly float[] proxyDistance = new float[ProxyLimit];
-        readonly LineRenderer[] beams = new LineRenderer[3];
-        readonly float[] lineLife = new float[3];
-        readonly Color[] energy = { Color.white,Color.white,Color.white,new Color(4,.52f,.03f),
-            new Color(.16f,2.3f,1.1f),new Color(.05f,2.6f,4),new Color(1.7f,.18f,4),new Color(4,2.4f,.1f) };
-        Material beamMaterial;
-        float ringRadius;
-        Vector3 ringCenter;
+        readonly LineRenderer[] beams = new LineRenderer[BeamCount];
+        readonly float[] lineLife = new float[BeamCount];
+        readonly float[] lineMaxLife = new float[BeamCount];
+        readonly float[] lineBaseStartW = new float[BeamCount];
+        readonly float[] lineBaseEndW = new float[BeamCount];
+        readonly Color[] lineStartCol = new Color[BeamCount];
+        readonly Color[] lineEndCol = new Color[BeamCount];
+        readonly Color[] energy = {
+            new Color(2.5f, 1.85f, 0.95f, 1f), // 0 Hammer: forged steel-gold
+            new Color(3.4f, 1.35f, 0.25f, 1f), // 1 Circular Saw: welding spark orange
+            new Color(3.2f, 2.00f, 0.35f, 1f), // 2 Pneumatic Breaker: kinetic amber
+            new Color(4.0f, 0.62f, 0.05f, 1f), // 3 Thermal Torch: molten flame
+            new Color(0.18f, 3.10f, 1.75f, 1f),// 4 Sonic Resonator: emerald resonance
+            new Color(0.12f, 2.90f, 4.20f, 1f),// 5 Plasma Cutter: ionized ice-cyan
+            new Color(2.10f, 0.28f, 4.20f, 1f),// 6 Magnet Cannon: singularity violet
+            new Color(4.20f, 2.75f, 0.28f, 1f) // 7 Quantum Ray: celestial quantum gold
+        };
+        readonly Color[] lightColors = {
+            new Color(1.00f, 0.68f, 0.28f),
+            new Color(1.00f, 0.48f, 0.14f),
+            new Color(1.00f, 0.72f, 0.20f),
+            new Color(1.00f, 0.34f, 0.08f),
+            new Color(0.16f, 0.96f, 0.62f),
+            new Color(0.18f, 0.84f, 1.00f),
+            new Color(0.72f, 0.26f, 1.00f),
+            new Color(1.00f, 0.84f, 0.28f)
+        };
+        Material fallbackBeamMat;
+        Light muzzleLight, impactLight;
+        float muzzleLightLife, muzzleLightMax, muzzleLightPeak;
+        float impactLightLife, impactLightMax, impactLightPeak;
+        // Animated shockwave ring state (ringA = beams[2], ringB = beams[3])
+        readonly Vector3[] ringCenters = new Vector3[2];
+        readonly float[] ringStartR = new float[2];
+        readonly float[] ringEndR = new float[2];
+        readonly float[] ringLift = new float[2];
+        // Animated weapon beam/wave state
+        enum BeamAnimKind { None, HammerArc, PlasmaSweep, SonicWave, FlameStream, MagnetHelix, QuantumHelix, MagnetVortex }
+        BeamAnimKind beamAnim;
+        Vector3 fxOrigin, fxTarget, fxForward, fxRight, fxUp;
+        Vector3 orbitalTarget;
+        float fxAnimParam;
+        int fxAnimDir = 1;
+        uint fxRng = 0x51A7F00Du;
         AudioSource incoming;
 
         void InitEffects()
@@ -1887,21 +1969,46 @@ namespace ScrapBreaker.Phase3
             comboAudio.playOnAwake = false;
             comboAudio.spatialBlend = 0f;
             bgmSourceA.volume = bgmSourceB.volume = 0;
-            // Reference the particle shader already included by the builder (also works in Player).
-            beamMaterial = new Material(hitSparks.GetComponent<ParticleSystemRenderer>().sharedMaterial);
-            for (int i = 0; i < beams.Length; i++)
+
+            Material beamMat = weaponBeamMaterial;
+            if (!beamMat)
             {
-                var line = new GameObject(i == 0 ? "Tool beam" : i == 1 ? "Pulse" : "Orbital column").AddComponent<LineRenderer>();
+                fallbackBeamMat = new Material(hitSparks.GetComponent<ParticleSystemRenderer>().sharedMaterial);
+                beamMat = fallbackBeamMat;
+            }
+            Material ringMat = weaponRingMaterial ? weaponRingMaterial : beamMat;
+
+            string[] names = { "FX_Main", "FX_Accent", "FX_RingA", "FX_RingB", "FX_OrbitalCore", "FX_OrbitalHelix", "FX_Arc0", "FX_Arc1", "FX_Arc2" };
+            int[] counts = { MainPts, MainPts, RingPts, RingPts, OrbitalPts, HelixPts, ArcPts, ArcPts, ArcPts };
+            for (int i = 0; i < BeamCount; i++)
+            {
+                var line = new GameObject(names[i]).AddComponent<LineRenderer>();
                 line.transform.SetParent(transform,false);
-                line.sharedMaterial = beamMaterial;
+                line.sharedMaterial = (i == 2 || i == 3) ? ringMat : beamMat;
                 line.useWorldSpace = true;
                 line.enabled = false;
-                line.loop = i == 1;
-                line.positionCount = i == 1 ? 40 : 2;
+                line.loop = i == 2 || i == 3;
+                line.positionCount = counts[i];
+                line.numCapVertices = (i == 2 || i == 3) ? 0 : 4;
+                line.numCornerVertices = 2;
                 line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 line.receiveShadows = false;
                 beams[i] = line;
             }
+
+            // 2 pooled shadowless dynamic PointLights (zero shadowmap cost, dramatic muzzle & impact PBR illumination!)
+            muzzleLight = new GameObject("FX_MuzzleLight").AddComponent<Light>();
+            muzzleLight.type = LightType.Point;
+            muzzleLight.shadows = LightShadows.None;
+            muzzleLight.transform.SetParent(head, false);
+            muzzleLight.transform.localPosition = new Vector3(0.24f, -0.14f, 0.72f);
+            muzzleLight.enabled = false;
+
+            impactLight = new GameObject("FX_ImpactLight").AddComponent<Light>();
+            impactLight.type = LightType.Point;
+            impactLight.shadows = LightShadows.None;
+            impactLight.transform.SetParent(transform, false);
+            impactLight.enabled = false;
         }
         void OnDisable() => ResetImpact();
         void OnDestroy()
@@ -1913,7 +2020,7 @@ namespace ScrapBreaker.Phase3
             }
             RestoreHitStop();
             RestoreQuality();
-            if (beamMaterial) Destroy(beamMaterial);
+            if (fallbackBeamMat) Destroy(fallbackBeamMat);
             if (font) Destroy(font);
         }
         void AddTrauma(float amount)
@@ -2097,55 +2204,749 @@ namespace ScrapBreaker.Phase3
             outgoing.volume = Mathf.MoveTowards(outgoing.volume, 0f, dt * .28f);
             if (outgoing.volume <= 0f && outgoing.isPlaying) outgoing.Stop();
         }
+        float FxRand01()
+        {
+            uint x = fxRng;
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            fxRng = x;
+            return (x & 0x00FFFFFFu) * (1f / 16777216f);
+        }
+        float FxRange(float min, float max) => min + (max - min) * FxRand01();
+        Vector3 MuzzlePos() => head.TransformPoint(.24f, -.16f, .78f);
+
+        void ClearAllVfx()
+        {
+            for (int i = 0; i < beams.Length; i++)
+            {
+                if (beams[i]) beams[i].enabled = false;
+                lineLife[i] = 0f;
+            }
+            beamAnim = BeamAnimKind.None;
+            if (muzzleLight) muzzleLight.enabled = false;
+            if (impactLight) impactLight.enabled = false;
+            muzzleLightLife = impactLightLife = 0f;
+            if (hitSparks) hitSparks.Clear();
+            if (hitBurst) hitBurst.Clear();
+        }
+
+        void FlashMuzzle(Color col, float intensity, float range, float duration)
+        {
+            if (!muzzleLight) return;
+            float scale = impactEnabled ? 1f : .45f;
+            muzzleLight.color = col;
+            muzzleLight.range = range;
+            muzzleLightPeak = intensity * scale;
+            muzzleLight.intensity = muzzleLightPeak;
+            muzzleLightLife = muzzleLightMax = Mathf.Max(.04f, duration);
+            muzzleLight.enabled = true;
+        }
+
+        void FlashImpact(Vector3 point, Color col, float intensity, float range, float duration)
+        {
+            if (!impactLight) return;
+            float scale = impactEnabled ? 1f : .45f;
+            Vector3 toCam = head ? (head.position - point) : Vector3.up;
+            float len = toCam.magnitude;
+            impactLight.transform.position = point + (len > .01f ? toCam / len * Mathf.Min(.45f, len * .35f) : Vector3.up * .3f);
+            impactLight.color = col;
+            impactLight.range = range;
+            impactLightPeak = intensity * scale;
+            impactLight.intensity = impactLightPeak;
+            impactLightLife = impactLightMax = Mathf.Max(.05f, duration);
+            impactLight.enabled = true;
+        }
+
+        void StartLine(int slot, Color startCol, Color endCol, float startW, float endW, float duration, int pts = -1)
+        {
+            var line = beams[slot];
+            if (pts > 1 && line.positionCount != pts) line.positionCount = pts;
+            line.enabled = true;
+            lineStartCol[slot] = startCol;
+            lineEndCol[slot] = endCol;
+            line.startColor = startCol;
+            line.endColor = endCol;
+            lineBaseStartW[slot] = startW;
+            lineBaseEndW[slot] = endW;
+            line.startWidth = startW;
+            line.endWidth = endW;
+            lineLife[slot] = lineMaxLife[slot] = Mathf.Max(.03f, duration);
+        }
+
+        void StartRing(int ringSlot, Vector3 center, Color col, float startRadius, float endRadius, float width, float duration, float lift = .24f)
+        {
+            int slot = 2 + ringSlot;
+            ringCenters[ringSlot] = center;
+            ringStartR[ringSlot] = startRadius;
+            ringEndR[ringSlot] = endRadius;
+            ringLift[ringSlot] = lift;
+            StartLine(slot, col, col, width, width, duration, RingPts);
+            UpdateRingPositions(ringSlot, 0f);
+        }
+
+        void UpdateRingPositions(int ringSlot, float progress)
+        {
+            var line = beams[2 + ringSlot];
+            float ease = 1f - (1f - progress) * (1f - progress);
+            float r = Mathf.Lerp(ringStartR[ringSlot], ringEndR[ringSlot], ease);
+            Vector3 c = ringCenters[ringSlot];
+            float y = ringLift[ringSlot];
+            for (int k = 0; k < RingPts; k++)
+            {
+                float a = k * (Mathf.PI * 2f / RingPts);
+                line.SetPosition(k, new Vector3(c.x + Mathf.Cos(a) * r, c.y + y, c.z + Mathf.Sin(a) * r));
+            }
+        }
+
+        void SetJaggedArc(int arcIndex, Vector3 a, Vector3 b, Color col, float width, float jitter, float duration)
+        {
+            int slot = 6 + arcIndex;
+            StartLine(slot, col, col * .75f, width, width * .45f, duration, ArcPts);
+            var line = beams[slot];
+            Vector3 dir = b - a;
+            Vector3 up = Mathf.Abs(dir.normalized.y) < .92f ? Vector3.up : Vector3.right;
+            Vector3 side = Vector3.Cross(dir, up).normalized;
+            Vector3 ortho = Vector3.Cross(side, dir).normalized;
+            for (int i = 0; i < ArcPts; i++)
+            {
+                float u = i / (float)(ArcPts - 1);
+                float env = Mathf.Sin(u * Mathf.PI);
+                Vector3 p = Vector3.Lerp(a, b, u);
+                if (i > 0 && i < ArcPts - 1)
+                    p += (side * FxRange(-1f, 1f) + ortho * FxRange(-1f, 1f)) * (jitter * env);
+                line.SetPosition(i, p);
+            }
+        }
+
+        static Color32 NormalizeParticleColor(Color hdr)
+        {
+            float m = Mathf.Max(1f, Mathf.Max(hdr.r, Mathf.Max(hdr.g, hdr.b)));
+            return new Color(hdr.r / m, hdr.g / m, hdr.b / m, Mathf.Clamp01(hdr.a));
+        }
+
+        void EmitSparksEx(Vector3 origin, Color col, int count, Vector3 dirBias, float speedMin, float speedMax, float sizeMin, float sizeMax, float lifeMin, float lifeMax, float spread = .16f)
+        {
+            if (!hitSparks || count <= 0) return;
+            Color32 pCol = NormalizeParticleColor(col);
+            var ep = new ParticleSystem.EmitParams();
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 rnd = new Vector3(FxRange(-1f, 1f), FxRange(-.45f, 1f), FxRange(-1f, 1f));
+                if (rnd.sqrMagnitude < .001f) rnd = Vector3.up;
+                Vector3 vel = (rnd.normalized + dirBias).normalized * FxRange(speedMin, speedMax);
+                ep.position = origin + rnd * spread;
+                ep.velocity = vel;
+                ep.startColor = pCol;
+                ep.startSize = FxRange(sizeMin, sizeMax);
+                ep.startLifetime = FxRange(lifeMin, lifeMax);
+                hitSparks.Emit(ep, 1);
+            }
+        }
+
+        void EmitBurstOrbs(Vector3 origin, Color col, int count, float speedMin, float speedMax, float sizeMin, float sizeMax, float lifeMin, float lifeMax, float spawnRadius = .22f, bool inward = false)
+        {
+            if (!hitBurst || count <= 0) return;
+            Color32 pCol = NormalizeParticleColor(col);
+            var ep = new ParticleSystem.EmitParams();
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 rnd = new Vector3(FxRange(-1f, 1f), FxRange(-.35f, 1f), FxRange(-1f, 1f));
+                if (rnd.sqrMagnitude < .001f) rnd = Vector3.up;
+                Vector3 dir = rnd.normalized;
+                float r = spawnRadius * FxRange(.35f, 1f);
+                ep.position = origin + dir * r;
+                ep.velocity = (inward ? -dir : dir) * FxRange(speedMin, speedMax);
+                ep.startColor = pCol;
+                ep.startSize = FxRange(sizeMin, sizeMax);
+                ep.startLifetime = FxRange(lifeMin, lifeMax);
+                hitBurst.Emit(ep, 1);
+            }
+        }
+
         void Sparks(Vector3 point)
         {
-            hitSparks.transform.position = point;
-            hitSparks.Emit(9);
+            EmitSparksEx(point, new Color(1.9f, 1.15f, 0.42f, 1f), 9, Vector3.up * .4f, 3.2f, 6.8f, .05f, .10f, .20f, .42f);
         }
-        void Line(int index,int tint,float width,float duration)
+
+        void EmitBreakShatter(Vector3 point, int toolIdx, int brokenCount)
         {
-            var line = beams[index];
-            line.enabled = true;
-            line.startColor = line.endColor = energy[tint];
-            line.startWidth = line.endWidth = width;
-            lineLife[index] = duration;
+            Color c = energy[Mathf.Clamp(toolIdx, 0, 7)];
+            int n = Mathf.Min(22, 9 + brokenCount * 3);
+            EmitSparksEx(point, c * .78f, n, Vector3.up * .6f, 4.5f, 10.5f, .065f, .135f, .24f, .52f, .28f);
+            EmitBurstOrbs(point, c * .55f, Mathf.Min(12, 5 + brokenCount * 2), 1.6f, 5.2f, .18f, .42f, .20f, .46f, .35f);
+            FlashImpact(point, lightColors[Mathf.Clamp(toolIdx, 0, 7)], 9.5f, 14f, .20f);
         }
-        void Beam(int tint,Vector3 end,float width,float duration)
+
+        void PlayWeaponAttackVfx(int tool, bool secondary, Vector3 point, float reach, float aoeRadius, bool hitSuccess, bool thermalMeltdown, float hammerCharge)
         {
-            Line(0,tint,width,duration);
-            beams[0].SetPosition(0,head.TransformPoint(.22f,-.15f,.82f));
-            beams[0].SetPosition(1,end);
-            if (tint == 3 || tint == 6) beams[0].endWidth = width*3;
+            Vector3 muzzle = MuzzlePos();
+            Vector3 toCam = (head.position - point).normalized;
+            Vector3 fwd = head.forward;
+            Vector3 right = head.right;
+            Vector3 up = head.up;
+            Color hdr = energy[tool];
+            Color lCol = lightColors[tool];
+
+            switch (tool)
+            {
+                case 0: // Lv.1 生锈手锤/撬棍: 金属挥击弧光 + 蓄力炽金大重击
+                {
+                    float dur = secondary ? .24f : .16f;
+                    Color arcCol = secondary ? new Color(3.6f, 2.3f, 0.65f, 1f) : new Color(2.2f, 2.3f, 2.5f, .95f);
+                    Color tailCol = secondary ? new Color(2.6f, 1.0f, 0.15f, .2f) : new Color(1.4f, 0.9f, 0.45f, .15f);
+                    StartLine(0, tailCol, arcCol, secondary ? .04f : .025f, secondary ? .22f : .13f, dur, MainPts);
+                    if (secondary)
+                        StartLine(1, tailCol * .8f, new Color(4.0f, 3.2f, 1.6f, 1f), .02f, .10f, dur * .85f, MainPts);
+                    beamAnim = BeamAnimKind.HammerArc;
+                    fxOrigin = head.position + fwd * Mathf.Clamp(aimRange * .72f, 1.0f, 2.25f);
+                    fxForward = fwd; fxRight = right; fxUp = up;
+                    fxAnimDir = swingSide;
+                    fxAnimParam = secondary ? (1.15f + hammerCharge * .45f) : .88f;
+                    UpdateAnimatedBeam(0f);
+                    FlashMuzzle(lCol, secondary ? 4.2f : 2.0f, 7f, .12f);
+                    if (hitSuccess)
+                    {
+                        EmitSparksEx(point, secondary ? new Color(3.4f, 2.1f, 0.55f, 1f) : hdr, secondary ? 20 : 11, toCam * .8f + Vector3.up * .4f, 3.5f, secondary ? 9.5f : 6.8f, .05f, .11f, .18f, .42f);
+                        EmitBurstOrbs(point, secondary ? new Color(2.4f, 1.4f, 0.35f, .9f) : new Color(1.6f, 1.1f, 0.6f, .75f), secondary ? 9 : 4, 1.4f, 4.2f, .14f, .30f, .16f, .34f);
+                        FlashImpact(point, lCol, secondary ? 9.0f : 4.5f, secondary ? 12f : 8f, secondary ? .22f : .13f);
+                        if (secondary) StartRing(0, point, new Color(3.2f, 1.9f, 0.45f, 1f), .18f, 1.8f + hammerCharge * .9f, .12f, .28f, .14f);
+                    }
+                    break;
+                }
+                case 1: // Lv.2 电动圆锯: 狂暴焊接切线火星喷射 + 灼热切缝光弧（随过热更炽红！）
+                {
+                    Color hotCol = Color.Lerp(hdr, new Color(4.2f, 0.48f, 0.10f, 1f), clock.heat);
+                    Color coreCol = new Color(4.0f, 3.2f, 1.8f, 1f);
+                    beamAnim = BeamAnimKind.None;
+                    if (secondary)
+                    {
+                        // 猛推切入: 炽白亮橙切入大斜弧 + 扇形猛喷火花
+                        StartLine(0, hotCol * .3f, coreCol, .05f, .20f, .20f, MainPts);
+                        for (int i = 0; i < MainPts; i++)
+                        {
+                            float u = i / (float)(MainPts - 1);
+                            float ang = Mathf.Lerp(-1.05f, 1.05f, u);
+                            Vector3 arcPt = point + right * (Mathf.Sin(ang) * .85f) + up * (Mathf.Cos(ang) * .55f - .2f) + toCam * .15f;
+                            beams[0].SetPosition(i, arcPt);
+                        }
+                        StartLine(1, coreCol, hotCol * .2f, .11f, .02f, .18f, 4);
+                        beams[1].SetPosition(0, muzzle);
+                        beams[1].SetPosition(1, Vector3.Lerp(muzzle, point, .45f) + up * .08f);
+                        beams[1].SetPosition(2, point);
+                        beams[1].SetPosition(3, point + (up * .85f - right * .65f + toCam * .4f));
+                        StartRing(0, point, hotCol, .15f, 2.2f, .11f, .24f, .16f);
+                        EmitSparksEx(point, hotCol, 24, (up * 1.1f - right * .6f + toCam * .9f).normalized * 1.3f, 5.5f, 12f, .055f, .115f, .20f, .46f);
+                        EmitBurstOrbs(point, coreCol * .7f, 8, 1.5f, 4.5f, .15f, .32f, .14f, .30f);
+                        FlashMuzzle(lCol, 5.5f, 9f, .18f);
+                        FlashImpact(point, lCol, 9.5f, 13f, .20f);
+                    }
+                    else
+                    {
+                        // 持续高速切割: 刀锋白热切口线 + 切线方向斜射高温火星流
+                        Vector3 cutTan = (up * .85f - right * .55f + toCam * .45f).normalized;
+                        StartLine(0, coreCol, hotCol, .075f, .03f, .11f, 4);
+                        beams[0].SetPosition(0, point - right * .28f + up * FxRange(-.08f, .08f));
+                        beams[0].SetPosition(1, point + toCam * .06f);
+                        beams[0].SetPosition(2, point + right * .22f + up * FxRange(-.1f, .1f));
+                        beams[0].SetPosition(3, point + cutTan * FxRange(.55f, 1.05f));
+                        StartLine(1, coreCol, hotCol * .35f, .04f, .012f, .10f, 3);
+                        beams[1].SetPosition(0, muzzle);
+                        beams[1].SetPosition(1, Vector3.Lerp(muzzle, point, .55f) + new Vector3(FxRange(-.04f, .04f), FxRange(-.04f, .04f), FxRange(-.04f, .04f)));
+                        beams[1].SetPosition(2, point);
+                        FlashMuzzle(Color.Lerp(lCol, Color.red, clock.heat * .45f), 2.4f + clock.heat * 2.4f, 7f, .12f);
+                        if (hitSuccess)
+                        {
+                            EmitSparksEx(point, hotCol, 12, cutTan * 1.6f, 4.8f, 10.2f, .045f, .095f, .16f, .38f, .10f);
+                            EmitBurstOrbs(point, coreCol * .55f, 3, .8f, 2.6f, .10f, .22f, .10f, .22f, .10f);
+                            FlashImpact(point, lCol, 5.2f + clock.heat * 2.5f, 9.5f, .12f);
+                        }
+                    }
+                    break;
+                }
+                case 2: // Lv.3 气动铆钉破碎锤: 活塞冲击气浪 + 双重琥珀震荡环 + 右键 5.5m 震地裂纹波
+                {
+                    beamAnim = BeamAnimKind.None;
+                    Color dustCol = new Color(1.7f, 1.25f, 0.55f, .75f);
+                    if (secondary)
+                    {
+                        Vector3 slamPos = player.Position;
+                        StartRing(0, slamPos, hdr, .45f, 5.8f, .24f, .44f, .22f);
+                        StartRing(1, slamPos, dustCol, .25f, 4.4f, .15f, .36f, .48f);
+                        for (int k = 0; k < 3; k++)
+                        {
+                            float ang = elapsed * 2.1f + k * (Mathf.PI * 2f / 3f) + FxRange(-.35f, .35f);
+                            Vector3 endP = slamPos + new Vector3(Mathf.Cos(ang) * 5.2f, .18f, Mathf.Sin(ang) * 5.2f);
+                            SetJaggedArc(k, slamPos + Vector3.up * .25f, endP, hdr, .13f, .42f, .34f);
+                        }
+                        EmitSparksEx(slamPos + Vector3.up * .3f, hdr, 28, Vector3.up * 1.2f, 5.5f, 12.5f, .06f, .13f, .24f, .52f, 1.1f);
+                        EmitBurstOrbs(slamPos + Vector3.up * .35f, dustCol, 16, 2.5f, 6.8f, .24f, .55f, .25f, .56f, 1.2f);
+                        FlashMuzzle(lCol, 7.5f, 14f, .26f);
+                        FlashImpact(slamPos + Vector3.up * .6f, lCol, 12f, 18f, .32f);
+                        AddTrauma(.52f);
+                    }
+                    else
+                    {
+                        // 前冲气动冲击束 + 命中双环震荡
+                        StartLine(0, new Color(4.0f, 3.0f, 1.4f, 1f), hdr * .75f, .05f, .26f, .19f, 2);
+                        beams[0].SetPosition(0, muzzle);
+                        beams[0].SetPosition(1, point);
+                        StartRing(0, point, hdr, .20f, aoeRadius, .17f, .34f, .20f);
+                        StartRing(1, point, dustCol, .12f, aoeRadius * .68f, .10f, .26f, .35f);
+                        FlashMuzzle(lCol, 4.2f, 9f, .15f);
+                        if (hitSuccess)
+                        {
+                            EmitSparksEx(point, hdr, 16, toCam * .7f + Vector3.up * .5f, 4.2f, 9.6f, .055f, .115f, .20f, .44f, .22f);
+                            EmitBurstOrbs(point, dustCol, 7, 1.5f, 4.4f, .18f, .38f, .20f, .42f, .25f);
+                            FlashImpact(point, lCol, 8.2f, 13f, .20f);
+                        }
+                    }
+                    break;
+                }
+                case 3: // Lv.4 工业热熔焊枪: 摇曳双层高温焰流 + 5层热爆 + 右键16m抛物熔渣火球
+                {
+                    Color hotCore = new Color(4.4f, 2.8f, 0.7f, 1f);
+                    if (secondary)
+                    {
+                        // 16m 抛物线熔渣火团曳光 + 3.5m 烈焰冲击双环
+                        beamAnim = BeamAnimKind.None;
+                        StartLine(0, hotCore, hdr, .10f, .28f, .30f, MainPts);
+                        StartLine(1, hdr * .7f, new Color(3.2f, 0.25f, 0.02f, .85f), .18f, .42f, .34f, MainPts);
+                        float arcH = Mathf.Clamp(Vector3.Distance(muzzle, point) * .20f, .8f, 3.2f);
+                        for (int i = 0; i < MainPts; i++)
+                        {
+                            float u = i / (float)(MainPts - 1);
+                            Vector3 p = Vector3.Lerp(muzzle, point, u) + Vector3.up * (Mathf.Sin(u * Mathf.PI) * arcH);
+                            beams[0].SetPosition(i, p);
+                            beams[1].SetPosition(i, p + new Vector3(FxRange(-.08f, .08f), FxRange(-.05f, .08f), FxRange(-.08f, .08f)));
+                        }
+                        StartRing(0, point, hdr, .25f, aoeRadius, .22f, .42f, .24f);
+                        StartRing(1, point, hotCore, .15f, aoeRadius * .68f, .14f, .32f, .42f);
+                        EmitSparksEx(point, hdr, 26, Vector3.up * 1.1f, 4.5f, 11.5f, .06f, .13f, .26f, .58f, .45f);
+                        EmitBurstOrbs(point, hdr * .8f, 16, 1.8f, 5.8f, .24f, .56f, .26f, .58f, .50f);
+                        FlashMuzzle(lCol, 5.5f, 11f, .22f);
+                        FlashImpact(point, lCol, 12.5f, 18f, .36f);
+                        AddTrauma(.42f);
+                    }
+                    else
+                    {
+                        // 持续高温摇曳焰流（内白黄芯 + 外烈焰宽火舌）
+                        StartLine(0, hotCore, hdr, .075f, .22f, .16f, MainPts);
+                        StartLine(1, hdr * .85f, new Color(3.4f, 0.22f, 0.02f, .65f), .14f, .44f, .17f, MainPts);
+                        beamAnim = BeamAnimKind.FlameStream;
+                        fxOrigin = muzzle; fxTarget = point; fxRight = right; fxUp = up;
+                        UpdateAnimatedBeam(0f);
+                        FlashMuzzle(lCol, 3.8f, 9f, .14f);
+                        EmitSparksEx(point, hdr, thermalMeltdown ? 28 : 9, Vector3.up * 1.0f + toCam * .4f, 3.0f, thermalMeltdown ? 11f : 6.8f, .05f, .11f, .22f, .48f, .20f);
+                        EmitBurstOrbs(point, thermalMeltdown ? hotCore * .9f : hdr * .65f, thermalMeltdown ? 15 : 5, 1.2f, thermalMeltdown ? 5.5f : 3.2f, .16f, thermalMeltdown ? .52f : .34f, .18f, .44f, .22f);
+                        FlashImpact(point, lCol, thermalMeltdown ? 13f : 6.2f, thermalMeltdown ? 18f : 11f, thermalMeltdown ? .34f : .15f);
+                        if (thermalMeltdown)
+                        {
+                            StartRing(0, point, hotCore, .20f, aoeRadius * 1.1f, .24f, .40f, .26f);
+                            StartRing(1, point, hdr, .15f, aoeRadius * .75f, .15f, .30f, .52f);
+                            AddTrauma(.46f);
+                        }
+                    }
+                    break;
+                }
+                case 4: // Lv.5 高频声波震荡器: 推进式三连翠青扇形声波弧 + 右键标记连锁引爆电弧
+                {
+                    Color mintCore = new Color(1.2f, 3.8f, 2.5f, 1f);
+                    if (secondary)
+                    {
+                        beamAnim = BeamAnimKind.None;
+                        StartRing(0, point, hdr, .30f, aoeRadius * 1.1f, .24f, .46f, .28f);
+                        StartRing(1, head.position + fwd * 3.5f, mintCore, .40f, aoeRadius * .85f, .16f, .36f, -.4f);
+                        // 连锁声波电弧直连被引爆的标记部件（最多 3 条）
+                        int arcsDrawn = 0;
+                        for (int i = 0; i < results.Count && arcsDrawn < 3; i++)
+                        {
+                            Vector3 tp = U(results[i].part.position) + Vector3.up * .55f;
+                            SetJaggedArc(arcsDrawn++, muzzle, tp, mintCore, .12f, .38f, .30f);
+                            EmitBurstOrbs(tp, hdr * .75f, 7, 1.6f, 5.2f, .18f, .42f, .20f, .46f, .32f);
+                        }
+                        if (arcsDrawn == 0) SetJaggedArc(0, muzzle, point, mintCore, .14f, .35f, .28f);
+                        EmitSparksEx(point, mintCore, 24, Vector3.up * .4f, 4.5f, 10.5f, .055f, .12f, .22f, .48f, .6f);
+                        FlashMuzzle(lCol, 6.2f, 12f, .24f);
+                        FlashImpact(point, lCol, 11.5f, 18f, .34f);
+                        AddTrauma(.40f);
+                    }
+                    else
+                    {
+                        // 推进式弯曲声波阵面（主波 + 二次谐波向前扫过 10.5m 扇形区！）
+                        StartLine(0, hdr * .4f, mintCore, .13f, .13f, .32f, MainPts);
+                        StartLine(1, hdr * .25f, hdr * .9f, .085f, .085f, .32f, MainPts);
+                        beamAnim = BeamAnimKind.SonicWave;
+                        fxOrigin = muzzle; fxForward = fwd; fxRight = right; fxUp = up;
+                        fxAnimParam = Mathf.Min(reach, Mathf.Max(4.5f, aimRange + 1.5f));
+                        UpdateAnimatedBeam(0f);
+                        StartRing(0, point, hdr, .20f, aoeRadius * .75f, .15f, .36f, .22f);
+                        EmitSparksEx(point, hdr, 14, toCam * .6f, 3.2f, 7.8f, .05f, .10f, .18f, .40f, .45f);
+                        EmitBurstOrbs(point, mintCore * .7f, 8, 1.6f, 4.8f, .16f, .36f, .18f, .40f, .40f);
+                        FlashMuzzle(lCol, 4.8f, 10f, .18f);
+                        FlashImpact(point, lCol, 7.5f, 13f, .24f);
+                    }
+                    break;
+                }
+                case 5: // Lv.6 重型等离子切割枪: 双层聚焦电离激光 + 右键横扫炙热冰蓝切割大弧
+                {
+                    Color whiteCyan = new Color(2.4f, 3.9f, 4.6f, 1f);
+                    if (secondary)
+                    {
+                        // 横扫炙热等离子切割线（左→右高速横斩）+ 5m 冰蓝冲击环
+                        StartLine(0, hdr * .3f, whiteCyan, .08f, .24f, .28f, MainPts);
+                        StartLine(1, hdr * .15f, hdr, .16f, .42f, .30f, MainPts);
+                        beamAnim = BeamAnimKind.PlasmaSweep;
+                        fxOrigin = muzzle; fxTarget = point; fxForward = fwd; fxRight = right; fxUp = up;
+                        fxAnimParam = Mathf.Clamp(aimRange, 4.0f, reach);
+                        UpdateAnimatedBeam(0f);
+                        StartRing(0, point, hdr, .25f, aoeRadius, .20f, .38f, .25f);
+                        SetJaggedArc(0, point - right * 2.8f, point + right * 2.8f, whiteCyan, .11f, .32f, .26f);
+                        EmitSparksEx(point, whiteCyan, 26, up * .5f + toCam * .8f, 5.5f, 13f, .055f, .12f, .20f, .46f, .8f);
+                        EmitBurstOrbs(point, hdr * .8f, 14, 2.0f, 5.8f, .20f, .46f, .20f, .46f, .7f);
+                        FlashMuzzle(lCol, 6.5f, 13f, .24f);
+                        FlashImpact(point, lCol, 12f, 18f, .32f);
+                        AddTrauma(.38f);
+                    }
+                    else
+                    {
+                        // 16m 精准高能持续激光（极细刺目白芯 + 脉冲电离外鞘 + 落点电弧溅射）
+                        beamAnim = BeamAnimKind.None;
+                        StartLine(0, whiteCyan, whiteCyan, .042f, .052f, .14f, 2);
+                        beams[0].SetPosition(0, muzzle);
+                        beams[0].SetPosition(1, point);
+                        StartLine(1, hdr * .75f, hdr * .95f, .11f, .14f, .15f, 2);
+                        beams[1].SetPosition(0, muzzle);
+                        beams[1].SetPosition(1, point);
+                        SetJaggedArc(0, point, point + (toCam * .45f + right * FxRange(-.65f, .65f) + up * FxRange(-.35f, .65f)), whiteCyan, .05f, .16f, .12f);
+                        FlashMuzzle(lCol, 3.8f, 9f, .13f);
+                        EmitSparksEx(point, whiteCyan, hitSuccess ? 13 : 6, toCam * 1.1f + Vector3.up * .35f, 4.5f, 10.5f, .045f, .095f, .16f, .36f, .12f);
+                        EmitBurstOrbs(point, hdr * .75f, hitSuccess ? 5 : 2, 1.0f, 3.2f, .13f, .28f, .12f, .28f, .14f);
+                        FlashImpact(point, lCol, 7.6f, 13f, .15f);
+                    }
+                    break;
+                }
+                case 6: // Lv.7 引力磁力拆解炮: 双螺旋纠缠紫电引力波 + 坍缩/炸裂双引力环 + 3条撕裂紫电弧
+                {
+                    Color cyanAccent = new Color(0.55f, 2.4f, 4.2f, 1f);
+                    StartLine(0, hdr, new Color(3.4f, 0.9f, 4.5f, 1f), .13f, .26f, .32f, MainPts);
+                    StartLine(1, cyanAccent, hdr, .08f, .18f, .32f, MainPts);
+                    beamAnim = BeamAnimKind.MagnetHelix;
+                    fxOrigin = muzzle; fxTarget = point; fxRight = right; fxUp = up;
+                    UpdateAnimatedBeam(0f);
+                    // RingA 先向内坍缩，RingB 同时向外爆发紫红引力冲击波！
+                    StartRing(0, point, cyanAccent, aoeRadius * .95f, .35f, .18f, .34f, .36f);
+                    StartRing(1, point, hdr, .35f, aoeRadius, .24f, .46f, .24f);
+                    for (int k = 0; k < 3; k++)
+                    {
+                        float a = elapsed * 3.1f + k * 2.094f;
+                        Vector3 edgeP = point + new Vector3(Mathf.Cos(a) * (aoeRadius * .68f), FxRange(.2f, 1.3f), Mathf.Sin(a) * (aoeRadius * .68f));
+                        SetJaggedArc(k, point + Vector3.up * .35f, edgeP, k == 0 ? cyanAccent : hdr, .10f, .45f, .30f);
+                    }
+                    EmitSparksEx(point, hdr, 22, Vector3.up * .5f, 4.2f, 10.5f, .055f, .12f, .22f, .50f, .65f);
+                    EmitBurstOrbs(point, cyanAccent * .85f, 14, 2.4f, 6.2f, .18f, .44f, .22f, .48f, aoeRadius * .48f, inward: true);
+                    FlashMuzzle(lCol, 6.0f, 12f, .24f);
+                    FlashImpact(point, lCol, 13f, 20f, .36f);
+                    AddTrauma(.45f);
+                    break;
+                }
+                case 7: // Lv.8 量子解构射线: 22m 金青双螺旋分子解构射线 / 右键 85m 天穹双层轨道轰击光柱
+                {
+                    Color goldWhite = new Color(4.6f, 3.8f, 1.6f, 1f);
+                    Color phaseCyan = new Color(0.45f, 3.1f, 4.2f, 1f);
+                    if (secondary)
+                    {
+                        Orbital(point);
+                    }
+                    else
+                    {
+                        StartLine(0, goldWhite, hdr, .065f, .095f, .15f, MainPts);
+                        StartLine(1, phaseCyan, goldWhite, .048f, .072f, .16f, MainPts);
+                        beamAnim = BeamAnimKind.QuantumHelix;
+                        fxOrigin = muzzle; fxTarget = point; fxRight = right; fxUp = up;
+                        UpdateAnimatedBeam(0f);
+                        SetJaggedArc(0, point, point + new Vector3(FxRange(-.9f, .9f), FxRange(.2f, 1.2f), FxRange(-.9f, .9f)), phaseCyan, .055f, .22f, .13f);
+                        FlashMuzzle(lCol, 4.6f, 11f, .14f);
+                        EmitSparksEx(point, goldWhite, hitSuccess ? 14 : 6, Vector3.up * 1.1f + toCam * .5f, 3.5f, 8.8f, .05f, .11f, .20f, .48f, .22f);
+                        EmitBurstOrbs(point, phaseCyan * .8f, hitSuccess ? 6 : 2, 1.2f, 3.6f, .14f, .34f, .22f, .52f, .28f);
+                        FlashImpact(point, lCol, 9.2f, 15f, .16f);
+                    }
+                    break;
+                }
+            }
         }
+
+        void PlayMagnetVortex(Vector3 endPoint, float pullRange)
+        {
+            Vector3 muzzle = MuzzlePos();
+            Color violet = energy[6];
+            Color cyan = new Color(0.42f, 2.5f, 4.2f, 1f);
+            StartLine(0, cyan, violet * .55f, .06f, .28f, .12f, MainPts);
+            StartLine(1, violet, cyan * .55f, .05f, .24f, .12f, MainPts);
+            beamAnim = BeamAnimKind.MagnetVortex;
+            fxOrigin = muzzle; fxTarget = endPoint; fxRight = head.right; fxUp = head.up;
+            fxAnimParam = pullRange;
+            UpdateAnimatedBeam(0f);
+            FlashMuzzle(lightColors[6], 3.2f, 9f, .12f);
+            if (FxRand01() < .55f)
+                EmitBurstOrbs(Vector3.Lerp(muzzle, endPoint, FxRange(.35f, .85f)), cyan * .75f, 2, 3.5f, 7.5f, .11f, .24f, .18f, .34f, 1.3f, inward: true);
+        }
+
+        void PlayVehicleDrillVfx(Vector3 hitPoint)
+        {
+            Vector3 muzzle = head.TransformPoint(0f, -.45f, 1.4f);
+            Color amber = energy[2];
+            beamAnim = BeamAnimKind.None;
+            StartLine(0, new Color(4.0f, 3.0f, 1.4f, 1f), amber, .09f, .16f, .14f, 2);
+            beams[0].SetPosition(0, muzzle);
+            beams[0].SetPosition(1, hitPoint);
+            EmitSparksEx(hitPoint, amber, 14, Vector3.up * .7f, 4.0f, 9.5f, .055f, .115f, .18f, .42f, .22f);
+            FlashImpact(hitPoint, lightColors[2], 7.0f, 12f, .15f);
+        }
+
+        void PlayC4BlastVfx(Vector3 center, float radius)
+        {
+            Color fire = new Color(4.4f, 1.15f, 0.12f, 1f);
+            Color hot = new Color(4.6f, 3.1f, 0.85f, 1f);
+            StartRing(0, center, fire, .30f, radius * 1.15f, .32f, .52f, .28f);
+            StartRing(1, center, hot, .20f, radius * .78f, .20f, .40f, .65f);
+            for (int k = 0; k < 3; k++)
+            {
+                float ang = k * 2.094f + FxRange(-.4f, .4f);
+                SetJaggedArc(k, center + Vector3.up * .3f, center + new Vector3(Mathf.Cos(ang) * radius, FxRange(.4f, 1.8f), Mathf.Sin(ang) * radius), hot, .14f, .5f, .36f);
+            }
+            EmitSparksEx(center + Vector3.up * .35f, fire, 36, Vector3.up * 1.1f, 6.0f, 15.5f, .07f, .15f, .28f, .65f, .55f);
+            EmitBurstOrbs(center + Vector3.up * .4f, hot * .85f, 20, 2.2f, 7.5f, .28f, .68f, .28f, .62f, .65f);
+            FlashImpact(center + Vector3.up * .6f, new Color(1f, .48f, .12f), 16f, 24f, .44f);
+        }
+
+        void PlayBlackHoleVfx(Vector3 center, float radius)
+        {
+            Color violet = energy[6];
+            Color cyan = new Color(0.55f, 2.6f, 4.4f, 1f);
+            StartRing(0, center, violet, radius, .25f, .26f, .52f, .35f);
+            StartRing(1, center, cyan, .20f, radius * .65f, .16f, .44f, .55f);
+            for (int k = 0; k < 3; k++)
+            {
+                float a = k * 2.094f + elapsed;
+                SetJaggedArc(k, center + new Vector3(Mathf.Cos(a) * radius * .75f, .6f, Mathf.Sin(a) * radius * .75f), center + Vector3.up * .4f, violet, .11f, .42f, .38f);
+            }
+            EmitBurstOrbs(center + Vector3.up * .35f, cyan * .85f, 22, 4.5f, 9.5f, .18f, .42f, .25f, .52f, radius * .65f, inward: true);
+            FlashImpact(center + Vector3.up * .5f, lightColors[6], 13f, 20f, .42f);
+        }
+
+        void PlayGadgetSplashVfx(Vector3 center, bool acid)
+        {
+            Color col = acid ? new Color(1.05f, 3.9f, 0.25f, 1f) : new Color(0.35f, 2.9f, 4.5f, 1f);
+            Color lCol = acid ? new Color(0.45f, 1.0f, 0.16f) : new Color(0.30f, 0.85f, 1.0f);
+            StartRing(0, center, col, .25f, 5.0f, .20f, .44f, .24f);
+            StartRing(1, center, col * .75f, .15f, 3.2f, .12f, .34f, .55f);
+            EmitSparksEx(center + Vector3.up * .3f, col, 20, Vector3.up * .8f, 3.2f, 8.5f, .055f, .12f, .24f, .55f, .6f);
+            EmitBurstOrbs(center + Vector3.up * .3f, col * .75f, 16, 1.5f, 5.2f, .22f, .52f, .28f, .64f, .75f);
+            FlashImpact(center + Vector3.up * .4f, lCol, 10.5f, 16f, .34f);
+        }
+
         void Orbital(Vector3 center)
         {
-            AddTrauma(.75f);
-            Line(2,7,1.45f,1.1f);
-            beams[2].SetPosition(0,center+Vector3.up*85);
-            beams[2].SetPosition(1,center);
-            Pulse(center,7,7.5f);
+            AddTrauma(.82f);
+            orbitalTarget = center;
+            Color coreGold = new Color(4.8f, 4.0f, 1.8f, 1f);
+            Color outerGold = new Color(4.2f, 2.3f, 0.25f, 1f);
+            StartLine(4, coreGold, outerGold, 1.15f, 1.85f, 1.15f, OrbitalPts);
+            StartLine(5, outerGold, new Color(0.55f, 3.2f, 4.5f, 1f), .45f, .70f, 1.15f, HelixPts);
+            UpdateOrbitalPositions(0f);
+            StartRing(0, center, coreGold, .45f, 8.2f, .34f, .68f, .30f);
+            StartRing(1, center, outerGold, .25f, 5.8f, .22f, .54f, .78f);
+            for (int k = 0; k < 3; k++)
+            {
+                float a = k * 2.094f + elapsed;
+                SetJaggedArc(k, center + Vector3.up * 16f, center + new Vector3(Mathf.Cos(a) * 4.5f, .25f, Mathf.Sin(a) * 4.5f), coreGold, .18f, 1.2f, .55f);
+            }
+            EmitSparksEx(center + Vector3.up * .4f, coreGold, 44, Vector3.up * 1.3f, 6.5f, 16.5f, .075f, .16f, .32f, .78f, .95f);
+            EmitBurstOrbs(center + Vector3.up * .6f, outerGold * .85f, 26, 2.5f, 8.5f, .32f, .78f, .32f, .76f, 1.2f);
+            FlashImpact(center + Vector3.up * 1.5f, lightColors[7], 18f, 30f, .65f);
             Sound(sfxC4Explode);
         }
-        void Pulse(Vector3 center,int tint,float radius)
+
+        void UpdateOrbitalPositions(float progress)
         {
-            Line(1,tint,.17f,.42f);
-            ringRadius = radius;
-            ringCenter = center;
+            var core = beams[4];
+            var helix = beams[5];
+            float shrink = 1f - progress * .45f;
+            for (int i = 0; i < OrbitalPts; i++)
+            {
+                float u = i / (float)(OrbitalPts - 1);
+                core.SetPosition(i, orbitalTarget + Vector3.up * (85f * (1f - u)));
+            }
+            float spin = elapsed * 14f;
+            for (int i = 0; i < HelixPts; i++)
+            {
+                float u = i / (float)(HelixPts - 1);
+                float h = 85f * (1f - u);
+                float ang = spin + u * 22f;
+                float r = (1.6f + u * 1.4f) * shrink;
+                helix.SetPosition(i, orbitalTarget + new Vector3(Mathf.Cos(ang) * r, h, Mathf.Sin(ang) * r));
+            }
         }
+
+        void UpdateAnimatedBeam(float progress)
+        {
+            var main = beams[0];
+            var accent = beams[1];
+            switch (beamAnim)
+            {
+                case BeamAnimKind.HammerArc:
+                {
+                    float sweep = Mathf.Clamp01(progress * 1.35f);
+                    float startAng = -1.25f * fxAnimDir;
+                    float endAng = Mathf.Lerp(startAng + .35f * fxAnimDir, 1.25f * fxAnimDir, sweep);
+                    float r = fxAnimParam;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = i / (float)(MainPts - 1);
+                        float ang = Mathf.Lerp(startAng, endAng, u);
+                        Vector3 p = fxOrigin + fxRight * (Mathf.Sin(ang) * r) + fxUp * (Mathf.Cos(ang) * r * .46f - .16f) + fxForward * (Mathf.Cos(ang) * .42f);
+                        main.SetPosition(i, p);
+                        if (accent.enabled)
+                            accent.SetPosition(i, p + fxForward * .08f + fxUp * .06f);
+                    }
+                    break;
+                }
+                case BeamAnimKind.FlameStream:
+                {
+                    Vector3 a = MuzzlePos(), b = fxTarget;
+                    float t = elapsed * 24f;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = i / (float)(MainPts - 1);
+                        float spread = u * u * .42f;
+                        Vector3 p = Vector3.Lerp(a, b, u);
+                        float w1 = Mathf.Sin(u * 13f - t) * spread;
+                        float w2 = Mathf.Cos(u * 11f - t * 1.2f) * spread + u * .28f;
+                        main.SetPosition(i, p + fxRight * (w1 * .65f) + fxUp * (w2 * .65f));
+                        if (accent.enabled)
+                            accent.SetPosition(i, p + fxRight * (-w1 * 1.15f) + fxUp * (w2 * 1.15f));
+                    }
+                    break;
+                }
+                case BeamAnimKind.SonicWave:
+                {
+                    float frontDist = Mathf.Lerp(1.2f, fxAnimParam, 1f - (1f - progress) * (1f - progress));
+                    float halfW = .75f + frontDist * .44f;
+                    float backDist = Mathf.Max(.9f, frontDist - 1.8f);
+                    float halfW2 = .55f + backDist * .36f;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = (i / (float)(MainPts - 1)) * 2f - 1f;
+                        float curve = (1f - u * u) * (.45f + frontDist * .09f);
+                        main.SetPosition(i, fxOrigin + fxForward * (frontDist + curve) + fxRight * (u * halfW) + fxUp * (-.12f));
+                        if (accent.enabled)
+                        {
+                            float curve2 = (1f - u * u) * (.35f + backDist * .07f);
+                            accent.SetPosition(i, fxOrigin + fxForward * (backDist + curve2) + fxRight * (u * halfW2) + fxUp * (-.18f));
+                        }
+                    }
+                    break;
+                }
+                case BeamAnimKind.PlasmaSweep:
+                {
+                    Vector3 a = MuzzlePos();
+                    float sweepX = Mathf.Lerp(-3.6f, 3.6f, progress);
+                    Vector3 tip = fxTarget + fxRight * sweepX;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = i / (float)(MainPts - 1);
+                        float trail = (1f - u) * .55f;
+                        Vector3 p = Vector3.Lerp(a, tip, u) - fxRight * (u * trail * 2.2f * (1f - progress));
+                        main.SetPosition(i, p);
+                        if (accent.enabled) accent.SetPosition(i, p + fxUp * (.04f * Mathf.Sin(u * 18f)));
+                    }
+                    break;
+                }
+                case BeamAnimKind.MagnetHelix:
+                case BeamAnimKind.QuantumHelix:
+                {
+                    Vector3 a = MuzzlePos(), b = fxTarget;
+                    bool quantum = beamAnim == BeamAnimKind.QuantumHelix;
+                    float spin = elapsed * (quantum ? 28f : 18f);
+                    float turns = quantum ? 18f : 13f;
+                    float amp = quantum ? .19f : .34f;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = i / (float)(MainPts - 1);
+                        float env = Mathf.Sin(u * Mathf.PI);
+                        Vector3 p = Vector3.Lerp(a, b, u);
+                        float ang = spin + u * turns;
+                        Vector3 off = (fxRight * Mathf.Cos(ang) + fxUp * Mathf.Sin(ang)) * (amp * env);
+                        main.SetPosition(i, quantum ? p : p + off * .55f);
+                        if (accent.enabled) accent.SetPosition(i, p - off);
+                    }
+                    break;
+                }
+                case BeamAnimKind.MagnetVortex:
+                {
+                    Vector3 a = MuzzlePos(), b = fxTarget;
+                    float spin = elapsed * 20f;
+                    for (int i = 0; i < MainPts; i++)
+                    {
+                        float u = i / (float)(MainPts - 1);
+                        float cone = u * (1.25f + u * .9f);
+                        Vector3 p = Vector3.Lerp(a, b, u);
+                        float ang1 = -spin + u * 11f;
+                        float ang2 = ang1 + Mathf.PI;
+                        main.SetPosition(i, p + (fxRight * Mathf.Cos(ang1) + fxUp * Mathf.Sin(ang1)) * cone);
+                        if (accent.enabled)
+                            accent.SetPosition(i, p + (fxRight * Mathf.Cos(ang2) + fxUp * Mathf.Sin(ang2)) * cone);
+                    }
+                    break;
+                }
+            }
+        }
+
         void TickEffects(float dt)
         {
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < BeamCount; i++)
             {
                 if (!beams[i].enabled) continue;
                 lineLife[i] -= dt;
-                if (lineLife[i] <= 0) beams[i].enabled = false;
+                if (lineLife[i] <= 0f)
+                {
+                    beams[i].enabled = false;
+                    if (i == 0) beamAnim = BeamAnimKind.None;
+                    continue;
+                }
+                float remain = Mathf.Clamp01(lineLife[i] / Mathf.Max(.001f, lineMaxLife[i]));
+                float alpha = remain * remain;
+                Color sc = lineStartCol[i]; sc.a *= alpha;
+                Color ec = lineEndCol[i]; ec.a *= alpha;
+                beams[i].startColor = sc;
+                beams[i].endColor = ec;
+                float wScale = .35f + .65f * remain;
+                beams[i].startWidth = lineBaseStartW[i] * wScale;
+                beams[i].endWidth = lineBaseEndW[i] * wScale;
             }
-            if (!beams[1].enabled) return;
-            float r = ringRadius*(1-lineLife[1]/.42f);
-            for (int k = 0; k < 40; k++)
+            if (beams[0].enabled && beamAnim != BeamAnimKind.None)
             {
-                float a = k*Mathf.PI/20;
-                beams[1].SetPosition(k,ringCenter + new Vector3(Mathf.Cos(a)*r,.22f,Mathf.Sin(a)*r));
+                float prog = 1f - Mathf.Clamp01(lineLife[0] / Mathf.Max(.001f, lineMaxLife[0]));
+                UpdateAnimatedBeam(prog);
+            }
+            if (beams[2].enabled) UpdateRingPositions(0, 1f - Mathf.Clamp01(lineLife[2] / Mathf.Max(.001f, lineMaxLife[2])));
+            if (beams[3].enabled) UpdateRingPositions(1, 1f - Mathf.Clamp01(lineLife[3] / Mathf.Max(.001f, lineMaxLife[3])));
+            if (beams[4].enabled) UpdateOrbitalPositions(1f - Mathf.Clamp01(lineLife[4] / Mathf.Max(.001f, lineMaxLife[4])));
+
+            if (muzzleLight && muzzleLight.enabled)
+            {
+                muzzleLightLife -= dt;
+                if (muzzleLightLife <= 0f) muzzleLight.enabled = false;
+                else muzzleLight.intensity = muzzleLightPeak * (muzzleLightLife / muzzleLightMax);
+            }
+            if (impactLight && impactLight.enabled)
+            {
+                impactLightLife -= dt;
+                if (impactLightLife <= 0f) impactLight.enabled = false;
+                else
+                {
+                    float r = impactLightLife / impactLightMax;
+                    impactLight.intensity = impactLightPeak * r * r;
+                }
             }
         }
 

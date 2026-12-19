@@ -150,35 +150,42 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
                 // Subtle height-based ground splash grime on vertical walls/columns
                 float wallWear = (1.0 - absN.y) * (1.0 - smoothstep(0.0, 4.0, abs(posWS.y))) * 0.32;
 
-                // Rain-damp puddles on upward-facing industrial ground & roads (breaks up large open surfaces with cold-night reflections!)
+                // Rain-damp puddles + realistic dark damp edge halo on upward-facing industrial ground & roads
                 half puddle = 0.0;
+                half wetHalo = 0.0;
                 if (_PuddleAmount > 0.001 && absN.y > 0.72)
                 {
                     float puddleNoise = macro1.x * 0.75 + macro2.x * 0.25;
                     float thresh = 1.0 - _PuddleAmount * 0.55;
-                    puddle = (half)(smoothstep(thresh - 0.08, thresh + 0.06, puddleNoise) * smoothstep(0.72, 0.92, absN.y));
+                    float upMask = smoothstep(0.72, 0.92, absN.y);
+                    puddle = (half)(smoothstep(thresh - 0.07, thresh + 0.05, puddleNoise) * upMask);
                     puddle *= (half)(1.0 - seam * 0.85);
+                    wetHalo = (half)(smoothstep(thresh - 0.16, thresh - 0.02, puddleNoise) * upMask) * (1.0 - puddle);
                 }
 
-                // Albedo with macro grime, aggregate grit, chamfered seams & wet puddle darkening
+                // Albedo with macro grime, aggregate grit, chamfered seams & wet puddle/halo darkening
                 float wearMask = saturate(macro * 0.76 + grain.x * 0.24 + wallWear);
                 half3 albedo = lerp(_BaseColor.rgb, _AltColor.rgb, (half)wearMask);
                 albedo *= (half)(0.92 + grain.x * 0.14);
-                albedo *= (half)(1.0 - seam * 0.42);
+                albedo *= (half)(1.0 - seam * 0.45);
+                albedo *= lerp((half)1.0, (half)0.80, wetHalo);
                 // Wet asphalt / puddles absorb diffuse light and sharpen specular reflections
-                albedo *= lerp((half)1.0, (half)0.64, puddle);
+                albedo *= lerp((half)1.0, (half)0.58, puddle);
 
                 // Physically grounded roughness/metallic breakup + smooth water mirror inside puddles
                 half patchGloss = (half)smoothstep(0.40, 0.74, 1.0 - macro) * _SmoothnessVar;
-                half drySmoothness = saturate(_Smoothness + patchGloss - (half)grain.x * 0.12 - (half)seam * 0.24);
-                half smoothness = lerp(drySmoothness, (half)0.88, puddle);
-                half metallic = saturate(_Metallic * (1.0 - (half)wearMask * 0.40) * (1.0 - puddle * 0.5));
+                half drySmoothness = saturate(_Smoothness + patchGloss - (half)grain.x * 0.12 - (half)seam * 0.24 + wetHalo * (half)0.20);
+                half smoothness = lerp(drySmoothness, (half)0.92, puddle);
+                half metallic = saturate(_Metallic * (1.0 - (half)wearMask * 0.36) * (1.0 - puddle * 0.45));
 
                 // Distance-faded analytic micro-normal perturbation (zero floor shimmer/crawling in motion!)
-                float detailFade = 1.0 - smoothstep(14.0, 42.0, viewDist);
-                float2 dH = (grain.yz * 0.62 + macro2.yz * 0.38 - seamRes.yz * _SeamStrength * 0.55) * (_BumpStrength * 0.55 * detailFade);
-                // Calm rain puddles flatten micro-normal into mirror-like water plane
-                dH *= (1.0 - puddle * 0.94);
+                float detailFade = 1.0 - smoothstep(14.0, 44.0, viewDist);
+                float2 dH = (grain.yz * 0.62 + macro2.yz * 0.38 - seamRes.yz * _SeamStrength * 0.58) * (_BumpStrength * 0.56 * detailFade);
+                // Calm rain puddles flatten asphalt grit into mirror-like water with gentle night-breeze ripples
+                float2 ripple = float2(
+                    sin(posWS.x * 3.4 + _Time.y * 1.9 + posWS.z * 0.9),
+                    cos(posWS.z * 2.9 - _Time.y * 1.5 + posWS.x * 0.8)) * (0.014 * detailFade);
+                dH = lerp(dH, ripple, puddle * (half)0.95);
 
                 float3 bumpWS = absN.y >= max(absN.x, absN.z) ? float3(dH.x, 0.0, dH.y) * (nWS.y >= 0.0 ? 1.0 : -1.0) :
                                 (absN.x >= absN.z ? float3(0.0, dH.y, dH.x) * (nWS.x >= 0.0 ? 1.0 : -1.0) :
