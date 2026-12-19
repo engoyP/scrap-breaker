@@ -22,6 +22,7 @@ Shader "ScrapBreaker/IndustrialWorldPBR"
 
         HLSLINCLUDE
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/CommonMaterial.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
                 half4 _BaseColor;
